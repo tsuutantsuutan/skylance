@@ -1690,7 +1690,7 @@ function loadBinds() { let saved = {}; try { saved = JSON.parse(localStorage.get
 function saveBinds() { try { localStorage.setItem('skylance-keys', JSON.stringify(BIND)); } catch (e) {} }
 loadBinds();
 const isDown = a => BIND[a].some(c => c && keys[c]);
-const hasKey = (a, code) => !!code && BIND[a].includes(code);
+const hasKey = (a, code) => !!code && (code.startsWith('Pad:') ? PADBIND[a].includes(code.slice(4)) : BIND[a].includes(code));
 // readable name for a KeyboardEvent.code
 function keyName(code) { if (!code) return '―'; if (/^Mouse\d$/.test(code)) return ['左クリック', '中クリック', '右クリック', 'サイド1', 'サイド2'][+code[5]] || 'マウス' + code[5]; if (/^Key[A-Z]$/.test(code)) return code.slice(3); if (/^Digit\d$/.test(code)) return code.slice(5);
   const m = { Space: 'Space', ShiftLeft: '左Shift', ShiftRight: '右Shift', ControlLeft: '左Ctrl', ControlRight: '右Ctrl', AltLeft: '左Alt', AltRight: '右Alt', Escape: 'Esc', Tab: 'Tab', Enter: 'Enter', Backspace: 'BS',
@@ -1698,8 +1698,9 @@ function keyName(code) { if (!code) return '―'; if (/^Mouse\d$/.test(code)) re
   return m[code] || (/^Numpad/.test(code) ? 'テンキー' + code.slice(6) : code); }
 const keyOf = a => keyName(BIND[a][0]), keysOf = a => BIND[a].filter(Boolean).map(keyName).join(' / ');
 const touch = { pitch: 0, roll: 0, boost: false, brake: false, gun: false, sp: false };
-let invert = false, padPrev = [];
+let invert = false;
 addEventListener('keydown', e => {
+  if (PADCFG.capture) { padCaptureKey(e); return; }
   if (KB.capture) { kbCapture(e); return; }
   if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   keys[e.code] = true; if (!e.repeat) onPress(e.code);
@@ -1735,19 +1736,55 @@ function onPress(code) {
   else if (hasKey('flare', code)) deployFlares();
   else if (hasKey('cam', code)) { camView = (camView + 1) % 2; post.first = true; }
 }
+/* ---- game controller ----
+   A binding is a short token: "B7" button 7 · "A1+" / "A1-" a stick axis in one direction ·
+   "T5+" / "T5-" a trigger reported as an axis resting at -1 / +1 · "H9=-0.43" one position of a d-pad reported as an axis.
+   Whatever the pad sends while a slot is waiting becomes the token, so unusual controllers can be set up too. */
+const PAD_DEF = { pitchUp: ['A1+', ''], pitchDown: ['A1-', ''], rollL: ['A0-', ''], rollR: ['A0+', ''], yawL: ['B4', 'A2-'], yawR: ['B5', 'A2+'],
+  boost: ['B7', ''], brake: ['B6', ''], gun: ['B2', ''], missile: ['B0', ''], special: ['B12', ''], flare: ['B1', ''], lock: ['B3', ''], unlock: ['B13', ''],
+  cam: ['B8', ''], look: ['B11', ''], guide: ['', ''], pause: ['B9', ''], mute: ['', ''] };
+const PAD_TOKEN = /^(|B\d{1,2}|[AT]\d{1,2}[+-]|H\d{1,2}=-?\d(\.\d+)?)$/;
+const PADBIND = {}, PADCFG = { capture: null, dead: .12, pad: null, prev: {}, seen: {}, blocked: false };
+function loadPadBinds() { let saved = {}; try { saved = JSON.parse(localStorage.getItem('skylance-pad') || '{}') || {}; } catch (e) {}
+  const b = saved.bind || {};
+  for (const [id] of ACTIONS) { const v = b[id]; PADBIND[id] = Array.isArray(v) && v.length === 2 && v.every(x => typeof x === 'string' && PAD_TOKEN.test(x)) ? v.slice() : PAD_DEF[id].slice(); }
+  if (typeof saved.dead === 'number') PADCFG.dead = clamp(saved.dead, .03, .45); }
+function savePadBinds() { try { localStorage.setItem('skylance-pad', JSON.stringify({ bind: PADBIND, dead: PADCFG.dead })); } catch (e) {} }
+loadPadBinds();
+// the pad in use: whichever one is being pressed, otherwise the last one used
+function getPad() {
+  let list = [];
+  try { list = [...((navigator.getGamepads && navigator.getGamepads()) || [])].filter(p => p && p.connected); } catch (e) { PADCFG.blocked = true; }
+  const busy = list.find(p => p.buttons.some(b => b.pressed));
+  const cur = busy || list.find(p => p.index === PADCFG.pad) || list.find(p => p.mapping === 'standard') || list[0] || null;
+  if (cur) PADCFG.pad = cur.index;
+  return cur;
+}
+function tokenValue(p, tok) { // 0..1
+  if (!tok || !p) return 0;
+  const k = tok[0];
+  if (k === 'B') { const b = p.buttons[+tok.slice(1)]; return b ? Math.max(b.value || 0, b.pressed ? 1 : 0) : 0; }
+  if (k === 'H') { const [i, v] = tok.slice(1).split('='), x = p.axes[+i]; return x != null && Math.abs(x - +v) < .1 ? 1 : 0; }
+  const i = +tok.slice(1, -1), sign = tok.endsWith('+') ? 1 : -1, x = p.axes[i];
+  if (x == null) return 0;
+  if (k === 'T') { // some browsers report 0 until the trigger is first moved
+    if (x !== 0) PADCFG.seen[i] = true; else if (!PADCFG.seen[i]) return 0;
+    const v = clamp((x * sign + 1) / 2, 0, 1); return v < PADCFG.dead ? 0 : v; }
+  const v = x * sign, d = PADCFG.dead;
+  return v <= d ? 0 : clamp((v - d) / (1 - d), 0, 1);
+}
+const padVal = (p, a) => Math.max(tokenValue(p, PADBIND[a][0]), tokenValue(p, PADBIND[a][1]));
 function readPad() {
-  const out = { pitch: 0, roll: 0, yaw: 0, boost: false, brake: false, gun: false, look: false };
-  const pads = navigator.getGamepads ? navigator.getGamepads() : []; const p = pads && [...pads].find(x => x && x.connected);
-  if (!p) return out;
-  const dz = v => Math.abs(v) < .12 ? 0 : v;
-  out.roll = dz(p.axes[0] || 0); out.pitch = dz(p.axes[1] || 0); out.yaw = dz(p.axes[2] || 0) * .8;
-  const b = i => p.buttons[i] && (p.buttons[i].pressed || p.buttons[i].value > .4);
-  if (b(4)) out.yaw = -1; if (b(5)) out.yaw = 1;
-  out.boost = b(7); out.brake = b(6); out.gun = b(2); out.look = b(3); out.sp = b(12) || b(5);
-  const edge = i => b(i) && !padPrev[i];
-  if (state === 'play' && player.alive) { if (edge(0)) playerFireMissile(); if (edge(12) || edge(5)) fireSpecial(); if (edge(3)) cycleTarget(); if (edge(1)) deployFlares(); if (edge(8)) { camView = (camView + 1) % 2; post.first = true; } }
-  if (edge(9)) { if (state === 'play') pauseGame(); else if (state === 'paused') resumeGame(); }
-  padPrev = p.buttons.map((_, i) => b(i));
+  const out = { pitch: 0, roll: 0, yaw: 0, boost: false, brake: false, gun: false, look: false, sp: false };
+  const p = getPad();
+  if (!p || PADCFG.capture) return out;
+  out.pitch = padVal(p, 'pitchUp') - padVal(p, 'pitchDown'); out.roll = padVal(p, 'rollR') - padVal(p, 'rollL'); out.yaw = padVal(p, 'yawR') - padVal(p, 'yawL');
+  for (const [k, a] of [['boost', 'boost'], ['brake', 'brake'], ['gun', 'gun'], ['look', 'look'], ['sp', 'special']]) out[k] = padVal(p, a) > .4;
+  // presses: each newly pressed input goes through the same handler as a key press
+  const now = {}, fired = [];
+  for (const [id] of ACTIONS) for (const tok of PADBIND[id]) if (tok && !(tok in now)) { now[tok] = tokenValue(p, tok) > .5; if (now[tok] && PADCFG.prev[tok] === false) fired.push(tok); }
+  PADCFG.prev = now;
+  for (const tok of fired) onPress('Pad:' + tok);
   return out;
 }
 function readInput() {
@@ -1767,6 +1804,92 @@ function readInput() {
     spFire: !!(isDown('special') || pad.sp || touch.sp)
   };
 }
+/* ---- controller settings (built here so both pages get the same screen) ---- */
+const PAD_STD = ['A / ✕', 'B / ○', 'X / □', 'Y / △', 'LB / L1', 'RB / R1', 'LT / L2', 'RT / R2', 'SELECT', 'START', '左スティック押込', '右スティック押込', '十字 ↑', '十字 ↓', '十字 ←', '十字 →', 'ホーム'];
+const PAD_STICK = { 'A0+': '左スティック →', 'A0-': '左スティック ←', 'A1+': '左スティック ↓', 'A1-': '左スティック ↑', 'A2+': '右スティック →', 'A2-': '右スティック ←', 'A3+': '右スティック ↓', 'A3-': '右スティック ↑' };
+function padName(tok, p = getPad()) {
+  if (!tok) return '―';
+  const std = !p || p.mapping === 'standard';
+  if (tok[0] === 'B') { const i = +tok.slice(1); return std && PAD_STD[i] ? PAD_STD[i] : 'ボタン ' + i; }
+  if (tok[0] === 'H') { const [i, v] = tok.slice(1).split('='); return `軸${i} 位置 ${v}`; }
+  if (tok[0] === 'T') return `トリガー（軸${tok.slice(1, -1)}）`;
+  return std && PAD_STICK[tok] ? PAD_STICK[tok] : `軸${tok.slice(1, -1)} ${tok.endsWith('+') ? '＋' : '−'}`;
+}
+// compare against how the pad looked when the slot started waiting; returns the first input that moved
+function padDetect(p, base) {
+  for (let i = 0; i < p.buttons.length && i < 100; i++) { const b = p.buttons[i], on = b.pressed || b.value > .6; if (!on) base.b[i] = false; else if (!base.b[i]) return 'B' + i; }
+  for (let i = 0; i < p.axes.length && i < 100; i++) { const x = p.axes[i]; let r = base.a[i];
+    if (r === undefined) r = base.a[i] = x;
+    if (Math.abs(r) > 1.05) { if (Math.abs(x) <= 1.001 && Math.abs(x - r) > .2) return `H${i}=${Math.round(x * 100) / 100}`; continue; }
+    if (Math.abs(r) > .85) { if (Math.abs(x - r) > 1.2) return `T${i}${r < 0 ? '+' : '-'}`; continue; }
+    if (Math.abs(x) > .65 && Math.abs(x - r) > .5) return `A${i}${x > 0 ? '+' : '-'}`;
+    if (Math.abs(x) < .2) base.a[i] = 0; }
+  return null;
+}
+const padSnapshot = p => ({ b: p ? p.buttons.map(b => b.pressed || b.value > .6) : [], a: p ? [...p.axes] : [] });
+function renderPadCfg() {
+  const box = $('#padList'); if (!box) return; box.textContent = '';
+  const p = getPad();
+  for (const [id, label] of ACTIONS) { const row = document.createElement('div'); row.className = 'kb-row'; const sp = document.createElement('span'); sp.textContent = label; row.append(sp);
+    for (let slot = 0; slot < 2; slot++) { const b = document.createElement('button'); b.type = 'button'; b.className = 'kb-key pad-key'; b.dataset.act = id; b.dataset.slot = slot; b.textContent = padName(PADBIND[id][slot], p); b.title = slot ? 'サブ' : 'メイン';
+      b.addEventListener('click', () => padStartCapture(id, slot, label, b));
+      row.append(b); }
+    box.append(row); }
+}
+function padStopCapture(text) { const C = PADCFG.capture; if (!C) return; PADCFG.capture = null; PADCFG.prev = {}; renderPadCfg(); const m = $('#padMsg'); if (m) m.textContent = text || ''; }
+function padStartCapture(id, slot, label, el) {
+  if (KB.capture) { kbStop(); renderKeyCfg(); }
+  if (PADCFG.capture) padStopCapture();
+  el = document.querySelector(`.pad-key[data-act="${id}"][data-slot="${slot}"]`) || el;
+  const p = getPad(), C = PADCFG.capture = { id, slot, label, base: p ? padSnapshot(p) : null };
+  el.classList.add('wait'); el.textContent = '押して…';
+  $('#padMsg').textContent = `「${label}」にしたいボタンを押すか、スティックを倒してね（キーボードの Esc でキャンセル / Delete で未割当）`;
+  const wait = () => { if (PADCFG.capture !== C) return;
+    if (!el.isConnected || el.offsetParent === null) { padStopCapture(); return; } // left the settings screen
+    const q = getPad();
+    if (q) { if (!C.base) C.base = padSnapshot(q); const tok = padDetect(q, C.base); if (tok) { padAssign(tok); return; } }
+    requestAnimationFrame(wait); };
+  requestAnimationFrame(wait);
+}
+function padAssign(tok) {
+  const C = PADCFG.capture; if (!C) return; let swap = '';
+  if (tok) for (const [id, label] of ACTIONS) for (let s2 = 0; s2 < 2; s2++) if (PADBIND[id][s2] === tok && !(id === C.id && s2 === C.slot)) { PADBIND[id][s2] = PADBIND[C.id][C.slot]; swap = `「${label}」と入れ替えたよ`; }
+  PADBIND[C.id][C.slot] = tok; savePadBinds();
+  padStopCapture((tok ? `「${C.label}」に ${padName(tok)} を割り当てたよ。` : '未割当にしたよ。') + swap);
+}
+function padCaptureKey(e) {
+  if (e.code === 'Escape') { e.preventDefault(); padStopCapture(); }
+  else if (e.code === 'Delete' || e.code === 'Backspace') { e.preventDefault(); padAssign(''); }
+}
+function padStatus() {
+  const el = $('#padState'); if (!el || el.offsetParent === null) return;
+  const p = getPad();
+  let text;
+  if (!p) text = PADCFG.blocked ? '⚠ このページではコントローラーが使えないみたい。GitHub版で開いてね。' : '未接続：USB か Bluetooth でつないで、コントローラーのボタンを何か1つ押してね。';
+  else {
+    const on = []; p.buttons.forEach((b, i) => { if (b.pressed || b.value > .5) on.push(padName('B' + i, p)); });
+    p.axes.forEach((x, i) => { if (Math.abs(x) > .6 && Math.abs(x) < .98) on.push(padName(`A${i}${x > 0 ? '+' : '-'}`, p)); else if (Math.abs(x) >= .98 && i < 4) on.push(padName(`A${i}${x > 0 ? '+' : '-'}`, p)); });
+    text = `接続中：${p.id.slice(0, 48)}${p.mapping === 'standard' ? '' : '（特殊配置：下で割り当て直してね）'}\n反応中の入力：${on.length ? on.join('、') : 'なし'}`;
+  }
+  if (el.textContent !== text) el.textContent = text;
+}
+(function setupPadCfg() {
+  const kb = $('.keys-cfg'); if (!kb) return;
+  const css = document.createElement('style');
+  css.textContent = '#padList{display:grid;gap:5px 14px;padding-right:4px}#kbList,#padList{grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr))}#padList .kb-key{font-size:10.5px;min-width:92px}#padCfg .kc-head .btn{width:auto}#padState{white-space:pre-line;font-size:12px;line-height:1.6;margin:0 0 8px;overflow-wrap:anywhere}';
+  document.head.append(css);
+  const box = document.createElement('div'); box.className = 'keys-cfg'; box.id = 'padCfg';
+  box.innerHTML = '<div class="kc-head"><b>コントローラー設定</b><small>ボタンを押して、割り当てたいコントローラーのボタンかスティックを入力する</small><button class="btn ghost sm" id="padReset" type="button">初期設定に戻す</button></div>'
+    + '<p id="padState" role="status"></p><label class="vol" for="padDead">スティックの遊び <input type="range" id="padDead" min="3" max="45" step="1"> <output id="padDeadV"></output></label><div id="padList"></div><p class="note" id="padMsg" role="status"></p>';
+  kb.after(box);
+  const dead = box.querySelector('#padDead'), out = box.querySelector('#padDeadV'), show = () => { dead.value = Math.round(PADCFG.dead * 100); out.textContent = dead.value + '%'; };
+  dead.addEventListener('input', () => { PADCFG.dead = dead.value / 100; out.textContent = dead.value + '%'; savePadBinds(); });
+  box.querySelector('#padReset').addEventListener('click', () => { padStopCapture(); for (const id in PAD_DEF) PADBIND[id] = PAD_DEF[id].slice(); PADCFG.dead = .12; show(); savePadBinds(); renderPadCfg(); $('#padMsg').textContent = '初期設定に戻したよ'; });
+  show(); renderPadCfg();
+  addEventListener('gamepadconnected', () => { PADCFG.prev = {}; if (!PADCFG.capture) renderPadCfg(); });
+  addEventListener('gamepaddisconnected', () => { PADCFG.prev = {}; if (!PADCFG.capture) renderPadCfg(); });
+  setInterval(padStatus, 120);
+})();
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 (function setupTouch() {
   const zone = $('#stickZone'), base = $('#stickBase'), knob = $('#stickKnob'); let id = null, ox = 0, oy = 0;
@@ -3434,7 +3557,7 @@ function renderKeyCfg() {
   const box = $('#kbList'); if (!box) return; box.textContent = '';
   for (const [id, label] of ACTIONS) { const row = document.createElement('div'); row.className = 'kb-row'; const sp = document.createElement('span'); sp.textContent = label; row.append(sp);
     for (let slot = 0; slot < 2; slot++) { const b = document.createElement('button'); b.type = 'button'; b.className = 'kb-key'; b.textContent = keyName(BIND[id][slot]); b.title = slot ? 'サブキー' : 'メインキー';
-      b.addEventListener('click', () => { if (KB.capture) kbStop(); KB.capture = { id, slot, el: b }; b.classList.add('wait'); b.textContent = '押して…'; $('#kbMsg').textContent = `「${label}」のキーを押してね（マウスのボタンもOK / Esc でキャンセル / Delete で未割当）`; });
+      b.addEventListener('click', () => { padStopCapture(); if (KB.capture) kbStop(); KB.capture = { id, slot, el: b }; b.classList.add('wait'); b.textContent = '押して…'; $('#kbMsg').textContent = `「${label}」のキーを押してね（マウスのボタンもOK / Esc でキャンセル / Delete で未割当）`; });
       row.append(b); }
     box.append(row); }
 }
