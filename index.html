@@ -2304,7 +2304,10 @@ function damage(t, amt, byMissile, vamt, src) {
   if (t.hp <= 0) destroy(t, true);
   else if (byMissile) { showMsg('HIT', HUDC); shake = Math.max(shake, .3); }
 }
+let killBy = null; // set while the leader applies another pilot's hit
+function coopCredit() { const mt = NET.mt; if (mode !== 'multi' || !mt || mt.mode !== 'coop' || mt.ph !== 'fight') return; const id = killBy || NET.me; if (!mt.ks) mt.ks = {}; mt.ks[id] = (mt.ks[id] || 0) + 1; }
 function destroy(t, byPlayer) {
+  if (byPlayer && t.alive) coopCredit();
   t.alive = false; if (byPlayer) achOnKill(t, lastSrc); lastSrc = '';
   explode(t.pos, t.isBoss ? 3 : t.kind === 'air' ? 1.25 : .5);
   if (byPlayer || t.kind === 'air') {
@@ -3904,7 +3907,8 @@ function sanitizeMt(m) {
   const pl = Array.isArray(m.pl) ? m.pl.filter(x => typeof x === 'string').slice(0, MAXP).map(str) : [];
   const tm = m.tm && typeof m.tm === 'object' ? Object.fromEntries(Object.entries(m.tm).slice(0, MAXP).map(([k, v]) => [str(k), v === 1 ? 1 : 0])) : null;
   const w = m.w && typeof m.w === 'object' ? Object.fromEntries(Object.entries(m.w).slice(0, MAXP + 2).map(([k, v]) => [str(k), clamp(numv(v), 0, 9)])) : {};
-  return { s: numv(m.s), ph: m.ph, r: clamp(numv(m.r), 0, 9), rl: clamp(numv(m.rl), -5, 900), pl, tm, w, mode: m.mode === 'team' ? 'team' : m.mode === 'coop' ? 'coop' : 'ffa', win: str(m.win), mid: str(m.mid),
+  const ks = m.ks && typeof m.ks === 'object' ? Object.fromEntries(Object.entries(m.ks).slice(0, MAXP + 8).map(([k, v]) => [str(k), clamp(numv(v), 0, 9999)])) : {};
+  return { s: numv(m.s), ph: m.ph, ks, r: clamp(numv(m.r), 0, 9), rl: clamp(numv(m.rl), -5, 900), pl, tm, w, mode: m.mode === 'team' ? 'team' : m.mode === 'coop' ? 'coop' : 'ffa', win: str(m.win), mid: str(m.mid),
     wave: clamp(numv(m.wave), 0, 9), sc: clamp(numv(m.sc), 0, 1e7), res: m.res === 'win' ? 'win' : m.res === 'lose' ? 'lose' : '', df: ['easy', 'normal', 'hard'].includes(m.df) ? m.df : 'normal', bs: m.bs === 'gat' ? 'gat' : 'std', hid: m.hid === 1 ? 1 : 0 };
 }
 function setupRound(mt, present) {
@@ -3917,7 +3921,7 @@ function leaderStep(dt) {
   // the hidden battle needs its own "start" press (rdy 2), so an earlier ordinary ready can never launch it
   const readyOf = id => (id === NET.me ? NET.rdy : (remotes.get(id) || {}).rdy) === (mt.hid ? 2 : 1);
   const go = (ph, rl) => { mt.ph = ph; mt.rl = rl; mt.s++; };
-  if (mt.ph === 'wait') { mt.hid = NET.hidden ? 1 : 0; mt.bs = NET.boss === 'gat' ? 'gat' : 'std'; mt.mode = mt.hid ? 'coop' : NET.mode; if (present.length >= (mt.mode === 'coop' ? 1 : 2) && present.every(readyOf)) { mt.r = 1; mt.w = {}; mt.win = ''; mt.wave = 0; mt.sc = 0; mt.res = ''; mt.df = NET.diff; mt.mid = Math.random().toString(36).slice(2, 8); setupRound(mt, present); go('count', mt.hid ? 5 : 4); } return; }
+  if (mt.ph === 'wait') { mt.hid = NET.hidden ? 1 : 0; mt.bs = NET.boss === 'gat' ? 'gat' : 'std'; mt.mode = mt.hid ? 'coop' : NET.mode; if (present.length >= (mt.mode === 'coop' ? 1 : 2) && present.every(readyOf)) { mt.r = 1; mt.w = {}; mt.win = ''; mt.wave = 0; mt.sc = 0; mt.ks = {}; mt.res = ''; mt.df = NET.diff; mt.mid = Math.random().toString(36).slice(2, 8); setupRound(mt, present); go('count', mt.hid ? 5 : 4); } return; }
   if (mt.mode === 'coop') { coopLeaderStep(mt, dt, go); return; }
   if (mt.ph === 'count') { mt.rl -= dt; if (mt.rl <= 0) go('fight', 240); }
   else if (mt.ph === 'fight') {
@@ -3946,7 +3950,7 @@ function mpSnapshot(mt, final) {
   const rows = ids.map(id => { const me = id === NET.me, o = remotes.get(id); if (!me && !o && !(NET.snapNames && NET.snapNames[id])) return null;
     const b = base[id] || [0, 0], k = me ? NET.kills || 0 : o ? o.kills || 0 : 0, d = me ? NET.deaths || 0 : o ? o.deaths || 0 : 0;
     const team = mt.mode === 'team' && mt.tm ? mt.tm[id] : null, wins = mt.w ? (mt.w[mt.mode === 'team' && mt.tm ? 'T' + mt.tm[id] : id] || 0) : 0;
-    return { id, me, name: me ? NET.callsign : o ? o.label : 'PILOT', color: me ? NET.color : o ? o.color : 0, kills: Math.max(0, k - b[0]), deaths: Math.max(0, d - b[1]), wins, team }; }).filter(Boolean);
+    return { id, me, name: me ? NET.callsign : o ? o.label : 'PILOT', color: me ? NET.color : o ? o.color : 0, kills: mt.mode === 'coop' ? (mt.ks && mt.ks[id]) || 0 : Math.max(0, k - b[0]), deaths: Math.max(0, d - b[1]), wins, team }; }).filter(Boolean);
   rows.sort((a, b) => b.wins - a.wins || b.kills - a.kills || a.deaths - b.deaths);
   return { rows, mode: mt.mode, round: mt.r, win: mt.win, res: mt.res, sc: mt.sc, final: !!final, mine: iWon(mt.win) };
 }
@@ -4000,6 +4004,7 @@ function matchTick(dt) {
   const mt = amL ? NET.mt : lead && lead.mt;
   if (!mt) return;
   NET.view = mt; NET.lastMt = mt;
+  if (mt.mode === 'coop' && (mt.ph === 'fight' || mt.ph === 'end')) kills = (mt.ks && mt.ks[NET.me]) || 0; // the in-flight counter matches the result table
   if (NET.inHangar && mt.hid) leaveRoomHangar();
   if (mt.s !== NET.mtSeen) { NET.mtSeen = mt.s; NET.curPh = mt.ph; onPhase(mt); }
   if (mt.mode === 'coop') {
@@ -4925,6 +4930,10 @@ function coopEnemyList() {
   return out;
 }
 function applyAIHit(nid, d, from, ram) {
+  killBy = from ? from.peer : null;
+  try { applyHitToEnemy(nid, d, ram); } finally { killBy = null; }
+}
+function applyHitToEnemy(nid, d, ram) {
   const e = enemies.find(x => x.nid === nid && x.alive); if (!e) return;
   if (ram) { ramDamage(e, d >= 2); return; }
   if (e.shield) return;
