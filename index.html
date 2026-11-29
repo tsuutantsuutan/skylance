@@ -2020,7 +2020,8 @@ function spawnPhase2() {
   radio('VANTA', 'ケストレルとかいうのはお前か。俺の空で好き勝手やってくれたな。', 4.5);
 }
 const hidden = t => t.stealth && t.pos.distanceTo(player.pos) > 3000;
-function aliveTargets() { const out = []; for (const e of enemies) if (e.alive && !hidden(e)) out.push(e); for (const g of grounds) if (g.alive && !g.friend) out.push(g); if (mode === 'multi') { for (const o of remotes.values()) if (o.alive && !isAlly(o)) out.push(o); for (const q of puppets.values()) if (q.alive && !hidden(q)) out.push(q); } return out; }
+const walled = t => t.shield && (t.rift || t.code === 'N'); // the hidden boss behind its barrier cannot be targeted
+function aliveTargets() { const out = []; for (const e of enemies) if (e.alive && !hidden(e) && !walled(e)) out.push(e); for (const g of grounds) if (g.alive && !g.friend) out.push(g); if (mode === 'multi') { for (const o of remotes.values()) if (o.alive && !isAlly(o)) out.push(o); for (const q of puppets.values()) if (q.alive && !hidden(q) && !walled(q)) out.push(q); } return out; }
 function checkPhase() {
   if (missionResult || mode !== 'mission' || CAMP.m) return;
   if (phase === 1 && aliveTargets().length === 0) after(1.5, spawnPhase2);
@@ -3971,7 +3972,7 @@ function applyRemote(o, pr, updatedAt) {
     if (h[0] === NET.me && s2 > (NET.lastHit[o.peer] || 0)) { NET.lastHit[o.peer] = s2;
       if (typeof h[4] === 'number') applyAIHit(h[4], numv(h[1]), o, h[3] === 2); else receiveHit(o, numv(h[1]), h[3] === 1, h[3]); } }
   // leader's co-op enemies and flak
-  o.en = Array.isArray(pr.en) ? pr.en.slice(0, 20) : null; o.fk = Array.isArray(pr.fk) ? pr.fk.slice(0, 8) : null;
+  o.en = Array.isArray(pr.en) ? pr.en.slice(0, 28) : null; o.fk = Array.isArray(pr.fk) ? pr.fk.slice(0, 8) : null;
   // their flares can spoof my missiles
   if (Array.isArray(pr.fl)) { const fs = numv(pr.fl[0]); if (o.flSeq === undefined) o.flSeq = fs; else if (fs > o.flSeq) { o.flSeq = fs;
     const now = []; for (let i = 0; i < 6; i++) { const d = { pos: new V3(numv(pr.fl[1]), numv(pr.fl[2]), numv(pr.fl[3])), vel: o.vel.clone().multiplyScalar(.55).add(_v1.set(rand(-1, 1), rand(-.6, .4), rand(-1, 1)).multiplyScalar(40)), life: 3.2, alive: true }; decoys.push(d); now.push(d); }
@@ -4142,8 +4143,18 @@ function makeRiftMesh() {
     }
     tents.push(segs);
   }
+  const barrier = new THREE.Mesh(new THREE.IcosahedronGeometry(108, 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, .08, .12), wireframe: true, transparent: true, opacity: .16, blending: THREE.AdditiveBlending, depthWrite: false })); g.add(barrier);
+  // second form: crown of blades, extra eyes, bigger body
+  const crown = new THREE.Group(); crown.visible = false; g.add(crown);
+  for (let k = 0; k < 10; k++) { const an = k / 10 * Math.PI * 2, blade = new THREE.Mesh(new THREE.ConeGeometry(5, 78 + (k % 2) * 26, 4), bone); blade.position.set(Math.cos(an) * 66, Math.sin(an) * 66, -14); blade.rotation.z = an - Math.PI / 2; crown.add(blade);
+    const edge = new THREE.Mesh(new THREE.SphereGeometry(2.4, 6, 5), vein); edge.position.set(Math.cos(an) * 44, Math.sin(an) * 44, 2); crown.add(edge); }
+  for (const [x, y] of [[-26, 17], [26, 17], [-30, -13], [30, -13]]) { const e2 = new THREE.Mesh(new THREE.SphereGeometry(5.2, 14, 10), eyeM); e2.position.set(x, y, 22); crown.add(e2); const slit = new THREE.Mesh(new THREE.SphereGeometry(2.4, 8, 6), black); slit.scale.set(.3, 1.5, .5); slit.position.set(x, y, 26.6); crown.add(slit); }
+  let curForm = 1;
+  g.userData.setForm = f => { if (f === curForm) return; curForm = f; crown.visible = f === 2; g.scale.setScalar(f === 2 ? 1.3 : 1); };
+  g.userData.barrier = barrier;
   g.userData.pods = [];
   g.userData.anim = (t, charge) => {
+    crown.rotation.z = t * .55;
     core.rotation.set(Math.sin(t * .31) * .4, t * .23, t * .17); const beat = 1 + Math.pow(Math.max(0, Math.sin(t * 2.6)), 8) * .09; core.scale.setScalar(beat);
     rings.forEach((r, i) => { r.rotation.x += .004 * (i + 1) * (charge ? 3 : 1); r.rotation.y += .006 * (i % 2 ? -1 : 1) * (charge ? 3 : 1); r.rotation.z += .003 * (3 - i); });
     tents.forEach((segs, k) => segs.forEach((j, s) => { if (s) { j.rotation.x = Math.sin(t * 1.7 - s * .62 + k * 1.9) * .17; j.rotation.y = Math.cos(t * 1.25 - s * .55 + k * 1.3) * .17; } }));
@@ -4163,75 +4174,113 @@ function spawnRift() {
   const mesh = makeRiftMesh(); scene.add(mesh);
   const hp = Math.round(RIFT.hp * (1 + RIFT.perPilot * (riftPilots() - 1)));
   const b = { kind: 'air', boss: true, isBoss: true, rift: true, code: 'N', label: '???', mesh, pos: new V3(0, 2800, -5200), vel: new V3(), dir: new V3(0, 0, 1), speed: 90, roll: 0, ang: Math.PI, t: 0,
-    hp, maxHp: hp, alive: true, shield: false, radius: 70, score: 30000, nid: ++NET.mid, pods: [], ace: false, spin: .25, deadT: 0, atkCd: 4, atk: null, atkN: 0, funCd: 3, stage: 0, gate: Math.round(hp * RIFT.gates[0]), ex: [], custom: updateRift };
-  b.onDie = () => { for (const f of enemies) if (f.alive && f.code === 'Q') { f.alive = false; f.removed = true; explode(f.pos, .9); scene.remove(f.mesh); } };
+    hp, maxHp: hp, alive: true, shield: false, radius: 70, score: 30000, nid: ++NET.mid, pods: [], ace: false, spin: .25, deadT: 0, atkCd: 4, atk: null, atkN: 0, funCd: 3, form: 1, open: 0, orbWait: 2.5, shiftT: 0, gate: Math.round(hp * RIFT.half), ex: [], custom: updateRift };
+  b.shield = true;
+  b.onDie = () => { for (const f of enemies) if (f.alive && (f.code === 'Q' || f.code === 'O')) { f.alive = false; f.removed = true; explode(f.pos, .9); scene.remove(f.mesh); } };
   enemies.push(b); updateRift(b, 0); return b;
 }
 const aimDir = (from, to) => new V3().subVectors(to, from).normalize();
-// three stages split by two barriers. Everything that can be tuned is in this table (index = stage).
-const RIFT = { hp: 14000, perPilot: .6, gates: [.66, .33], hitCap: 350, funnels: [5, 7, 9], funnelGap: [1.2, .9, .7], reload: [1, .82, .66], cd: [2.4, 1.8, 1.2], warn: [1.35, 1.15, 1.0], hold: [1.1, 1.4, 1.7],
-  fan: [[0], [0, -.13, .13], [0, -.11, .11, -.24, .24]] };
+// The core can only be hurt while every red orb is destroyed. Half HP forces the second form: three times the lasers,
+// twice the orbs. Everything that can be tuned is in this table (pairs are [first form, second form]).
+const RIFT = { hp: 12000, perPilot: .6, half: .5, hitCap: 350, window: 18, shift: 4.5, orbs: [4, 8], orbHp: 420,
+  funnels: [5, 7], funnelGap: [1.2, .8], reload: [1, .75], cd: [2.0, 1.6], warn: [1.35, 1.2], hold: [1.1, 1.4],
+  spread: [[0], [0, -.13, .13]], sweep: [2, 6] }; // per targeted pilot and per sweep: the second form has exactly 3x the beams
 const riftPilots = () => Math.max(1, ((NET.mt || NET.view || {}).pl || []).length);
-const riftWant = stage => Math.min(14, RIFT.funnels[stage] + 2 * (riftPilots() - 1));
-// no single hit takes more than hitCap, and no burst can skip past a barrier
+const riftWant = f => Math.min(12, RIFT.funnels[f] + 2 * (riftPilots() - 1));
+// no single hit takes more than hitCap, and no burst can skip the change of form
 function riftHit(b, amt) { b.hp -= Math.min(amt, RIFT.hitCap); if (b.gate > 0 && b.hp < b.gate) b.hp = b.gate; }
-function riftBarrier(b) {
-  b.stage++; b.shield = true; b.gate = b.stage < RIFT.gates.length ? Math.round(b.maxHp * RIFT.gates[b.stage]) : 0; b.atk = null; b.atkCd = 2.5;
-  for (let i = enemies.filter(e => e.alive && e.code === 'Q').length; i < riftWant(b.stage); i++) spawnFunnel(b, b.pos.x + rand(-60, 60), b.pos.y + rand(-60, 60), b.pos.z + rand(-60, 60));
-  for (const f of enemies) if (f.alive && f.code === 'Q') f.guard = true;
+function makeOrbMesh() {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(9, 18, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, .12, .08) })));
+  g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(13.5, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(3.5, .5, .4), wireframe: true, transparent: true, opacity: .55 })));
+  const gl = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: new THREE.Color(1.6, .1, .08), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); gl.scale.setScalar(52); g.add(gl);
+  return g;
+}
+function spawnOrb(parent, i, n) {
+  const mesh = makeOrbMesh(); scene.add(mesh); const hp = Math.round(RIFT.orbHp * coopScale());
+  const o = { kind: 'air', code: 'O', label: 'RED CORE', mesh, parent, i, n, pos: parent.pos.clone(), vel: new V3(), dir: new V3(0, 0, 1), speed: 150, roll: 0, hp, maxHp: hp, alive: true, radius: 17, score: 800, nid: ++NET.mid, ace: false, spin: 3, deadT: 0, custom: updateOrb };
+  enemies.push(o); updateOrb(o, 0); return o;
+}
+function updateOrb(o, dt) {
+  const b = o.parent, up = o.i % 2 ? -1 : 1, two = o.n > 4;
+  const a = o.i / o.n * Math.PI * 2 + b.t * .3, r = two ? (o.i % 2 ? 235 : 175) : 180;
+  _v1.set(Math.cos(a) * r, Math.sin(a * 2 + o.i) * (two ? 95 : 55) * up, Math.sin(a) * r).add(b.pos);
+  if (dt > 0) { o.vel.subVectors(_v1, o.pos).divideScalar(dt); o.speed = Math.min(400, o.vel.length()); if (o.speed > 1) o.dir.copy(o.vel).normalize(); }
+  o.pos.copy(_v1); o.mesh.position.copy(_v1); o.mesh.rotation.y += dt * 2.4; o.mesh.rotation.x += dt * 1.1;
+}
+const riftOrbs = () => [...enemies, ...puppets.values()].filter(e => e.alive && e.code === 'O').length;
+function raiseOrbs(b) { const n = RIFT.orbs[b.form - 1]; for (let i = 0; i < n; i++) spawnOrb(b, i, n); b.open = 0; b.orbWait = 0; b.shield = true; }
+function riftSecondForm(b) {
+  b.form = 2; b.gate = 0; b.open = 0; b.shield = true; b.atk = null; b.atkN = 0; b.shiftT = RIFT.shift; b.atkCd = 1.5;
+  for (const o of enemies) if (o.alive && o.code === 'O') { o.alive = false; o.removed = true; scene.remove(o.mesh); }
 }
 function updateRift(b, dt) {
   b.t += dt;
-  if (dt > 0 && b.stage < RIFT.gates.length && b.hp <= b.gate) riftBarrier(b);
-  if (b.shield && !enemies.some(e => e.alive && e.code === 'Q' && e.guard)) { b.shield = false; b.funCd = 5; }
-  const st = b.stage;
-  b.ang += [.05, .07, .095][st] * dt;
-  _v1.set(Math.sin(b.ang) * 3800, 2700 + Math.sin(b.t * .33) * 420, Math.cos(b.ang) * 3800);
+  if (dt > 0) { // protected -> (all orbs down) -> exposed for a while -> orbs return
+    if (b.form === 1 && b.hp <= b.gate) riftSecondForm(b);
+    if (b.shiftT > 0) { b.shiftT -= dt; if (b.shiftT <= 0) { raiseOrbs(b); b.funCd = 1; } }
+    else if (b.orbWait > 0) { b.orbWait -= dt; if (b.orbWait <= 0) raiseOrbs(b); }
+    else if (b.open > 0) { b.open -= dt; if (b.open <= 0) raiseOrbs(b); }
+    else if (!enemies.some(e => e.alive && e.code === 'O')) { b.open = RIFT.window; b.shield = false; }
+  }
+  const f = b.form - 1, shifting = b.shiftT > 0;
+  b.ang += (shifting ? .008 : [.028, .04][f]) * dt;
+  _v1.set(Math.sin(b.ang) * 3800, 2700 + Math.sin(b.t * .33) * 300, Math.cos(b.ang) * 3800);
   b.vel.subVectors(_v1, b.pos); if (dt > 0) b.vel.multiplyScalar(Math.min(1 / dt, .8)); b.pos.addScaledVector(b.vel, dt);
   const tg = aiTargets().filter(t => t.pos.distanceTo(b.pos) < 8000);
   const T = b.atk && b.atk.T && b.atk.T.alive ? b.atk.T : tg.length ? tg.reduce((a, c) => c.pos.distanceTo(b.pos) < a.pos.distanceTo(b.pos) ? c : a) : null;
   if (T) b.dir.lerp(aimDir(b.pos, T.pos), 1 - Math.exp(-dt * 1.6)).normalize();
   // lasers: telegraph (tracking, then locked), then beams that creep after their prey. Up to three pilots are targeted at once.
-  b.atkCd -= dt;
-  if (!b.atk && b.atkCd <= 0 && tg.length) {
-    const prey = [...tg].sort(() => Math.random() - .5).slice(0, 3), sweep = st > 0 && ++b.atkN % 3 === 0;
+  if (!shifting) b.atkCd -= dt;
+  if (!b.atk && !shifting && b.atkCd <= 0 && tg.length) {
+    const prey = [...tg].sort(() => Math.random() - .5).slice(0, 3), sweep = ++b.atkN % 4 === 0;
     b.atk = { sweep, T: prey[0], t: 0, swing: Math.random() < .5 ? -1 : 1, aims: prey.map(t => ({ t, dir: aimDir(b.pos, t.pos) })), rot: rand(0, 6.28), pitch: 0 };
     sfxTone(sweep ? 60 : 120, sweep ? 500 : 900, sweep ? 2 : 1.3, .18, 'sawtooth');
   }
   const ex = [];
   if (b.atk) {
-    const A = b.atk; A.t += dt; const warn = A.sweep ? 1.9 : RIFT.warn[st], hold = A.sweep ? 4.2 : RIFT.hold[st], state = A.t < warn ? 1 : 2;
-    if (A.sweep) { // four beams turning like a lighthouse at the prey's height: climb or dive out of the plane
-      if (state === 1 && A.t < warn - .7 && A.T.alive) { const d = aimDir(b.pos, A.T.pos); A.pitch = Math.asin(clamp(d.y, -.6, .6)); A.rot = Math.atan2(d.x, d.z) - .55 * A.swing; }
-      if (state === 2) A.rot += (st > 1 ? .62 : .48) * A.swing * dt;
-      for (let i = 0; i < 4; i++) { const y = A.rot + i * Math.PI / 2; ex.push(state, Math.sin(y) * Math.cos(A.pitch), Math.sin(A.pitch), Math.cos(y) * Math.cos(A.pitch)); }
+    const A = b.atk; A.t += dt; const warn = A.sweep ? 1.9 : RIFT.warn[f], hold = A.sweep ? 4.2 : RIFT.hold[f], state = A.t < warn ? 1 : 2;
+    if (A.sweep) { // beams turning like a lighthouse at the prey's height: climb or dive out of the plane
+      if (state === 1 && A.t < warn - .7 && A.T.alive) { const d = aimDir(b.pos, A.T.pos); A.pitch = Math.asin(clamp(d.y, -.6, .6)); A.rot = Math.atan2(d.x, d.z) - .45 * A.swing; }
+      if (state === 2) A.rot += (f ? .4 : .55) * A.swing * dt;
+      const n = RIFT.sweep[f]; for (let i = 0; i < n; i++) { const y = A.rot + i * Math.PI * 2 / n; ex.push(state, Math.sin(y) * Math.cos(A.pitch), Math.sin(A.pitch), Math.cos(y) * Math.cos(A.pitch)); }
     } else {
-      for (const m of A.aims) if (m.t.alive) { // aim where the prey will be when the beam fires; the aim locks 0.55 s before, so turning away dodges it
-        const lead = _v2.copy(m.t.pos).addScaledVector(m.t.vel, state === 1 ? Math.max(0, warn - A.t) : .12), want = aimDir(b.pos, lead);
-        if (state === 1) { if (A.t < warn - .55) m.dir.copy(want); }
-        else m.dir.lerp(want, 1 - Math.exp(-dt * [1.6, 2.2, 2.8][st])).normalize(); }
-      for (const off of RIFT.fan[st]) { _v3.copy(A.aims[0].dir).applyAxisAngle(UP, off * (state === 2 ? 1 - Math.min(1, (A.t - warn) / hold) * 1.6 * A.swing : 1)); ex.push(state, _v3.x, _v3.y, _v3.z); }
-      for (let i = 1; i < A.aims.length; i++) { const d = A.aims[i].dir; ex.push(state, d.x, d.y, d.z); }
+      for (const m of A.aims) {
+        if (m.t.alive) { // aim where the prey will be when the beam fires; the aim locks 0.55 s before, so turning away dodges it
+          const lead = _v2.copy(m.t.pos).addScaledVector(m.t.vel, state === 1 ? Math.max(0, warn - A.t) : .12), want = aimDir(b.pos, lead);
+          if (state === 1) { if (A.t < warn - .55) m.dir.copy(want); }
+          else m.dir.lerp(want, 1 - Math.exp(-dt * [1.6, 2.2][f])).normalize(); }
+        for (const off of RIFT.spread[f]) { _v3.copy(m.dir).applyAxisAngle(UP, off * (state === 2 ? 1 - Math.min(1, (A.t - warn) / hold) * 1.6 * A.swing : 1)); ex.push(state, _v3.x, _v3.y, _v3.z); }
+      }
     }
-    if (A.t > warn + hold) { b.atk = null; b.atkCd = RIFT.cd[st] + Math.random() * .8; }
+    if (A.t > warn + hold) { b.atk = null; b.atkCd = RIFT.cd[f] + Math.random() * .8; }
   }
-  b.ex = ex.map(v => Math.round(v * 10000) / 10000);
-  // funnels (none are replaced while the barrier is up: the guards are what keeps it there)
+  b.ex = ex.map(v => Math.round(v * 1000) / 1000);
+  // funnels keep harassing in both phases
   const have = enemies.filter(e => e.alive && e.code === 'Q').length;
   b.funCd -= dt;
-  if (dt > 0 && !b.shield && b.funCd <= 0 && have < riftWant(st) && tg.length) { b.funCd = RIFT.funnelGap[st]; spawnFunnel(b, b.pos.x, b.pos.y, b.pos.z); }
+  if (dt > 0 && !shifting && b.funCd <= 0 && have < riftWant(f) && tg.length) { b.funCd = RIFT.funnelGap[f]; spawnFunnel(b, b.pos.x, b.pos.y, b.pos.z); }
   b.mesh.position.copy(b.pos); _v2.copy(b.pos).add(b.dir); _m1.lookAt(_v2, b.pos, UP); b.mesh.quaternion.setFromRotationMatrix(_m1); // the eye (+z) faces the prey
-  b.mesh.userData.anim(b.t, !!b.atk);
+  riftLook(b.mesh, b.form, b.shield, b.t, !!b.atk || shifting);
 }
-// every pilot's own client watches the barrier, for the warnings and for the rearm when it breaks (there is no other resupply in multiplayer)
+function riftLook(mesh, form, shield, t, charge) { const u = mesh.userData; u.setForm(form); u.barrier.visible = !!shield; if (shield) u.barrier.scale.setScalar(1 + Math.sin(t * 4) * .025); u.anim(t, charge); }
+// every pilot's own client watches the boss, for the warnings and the rearm (there is no other resupply in multiplayer)
 function riftWatch() {
   const b = enemies.find(e => e.alive && e.rift) || [...puppets.values()].find(q => q.alive && q.code === 'N');
   if (!b) { RAID.riftSeen = null; return; }
-  const sh = !!b.shield, W = RAID.riftSeen; RAID.riftSeen = { id: b, sh };
-  if (!W || W.id !== b || W.sh === sh) return;
-  if (sh) { showMsg('BARRIER', WARN, 3, true); radio('NIGHTJAR', '本体を障壁が覆った！ファンネルを全部落とさないと攻撃が通らないぞ！', 4.5, true); sfxTone(90, 30, 2.2, .35, 'sawtooth'); }
-  else { const P = player; if (P.alive) { P.msl = 64; P.gun = 1600; P.flares = 24; P.sp = ST.sp.ammo; P.pylon = [0, 0, 0, 0]; }
-    showMsg('BARRIER BROKEN · REARMED', AMBER, 3.5, true); radio('NIGHTJAR', '障壁が割れた！今のうちに弾薬を転送する、撃ちまくれ！…気をつけろ、奴の動きが激しくなる！', 5, true); sfxTone(660, 1320, .4, .15, 'triangle'); }
+  let W = RAID.riftSeen;
+  if (!W || W.nid !== (b.nid || b.id)) { RAID.riftSeen = W = { nid: b.nid || b.id, sh: !!b.shield, form: b.form || 1, openAt: 0 }; return; }
+  if (W.form !== (b.form || 1)) { W.form = b.form; W.sh = true; W.openAt = 0;
+    showMsg('??? — SECOND FORM', WARN, 4, true); radio('NIGHTJAR', '姿が変わった…！光線の数が一気に増えるぞ！赤い球も倍だ！', 5, true); sfxTone(80, 24, 3, .45, 'sawtooth'); sfxNoise(3, 500, .6, 'lowpass', 40); shake = Math.max(shake, 2.4); fx.red = .8; return; }
+  if (W.sh === !!b.shield) return;
+  W.sh = !!b.shield;
+  if (W.sh) { W.openAt = 0; showMsg('BARRIER RESTORED', WARN, 3, true); radio('NIGHTJAR', '障壁が戻った！赤い球が再生している、もう一度全部壊せ！', 4, true); sfxTone(90, 30, 1.6, .3, 'sawtooth'); }
+  else { W.openAt = missionTime; const P = player; if (P.alive) { P.msl = 64; P.gun = 1600; P.flares = 24; P.sp = ST.sp.ammo; P.pylon = [0, 0, 0, 0]; }
+    showMsg('CORE EXPOSED · REARMED', AMBER, 3.5, true); radio('NIGHTJAR', '赤い球を全部壊した！今なら本体に通る、弾薬も転送した。撃ちまくれ！', 4.5, true); sfxTone(660, 1320, .4, .15, 'triangle'); }
+}
+function riftStatus(boss) {
+  if (!boss.shield) { const W = RAID.riftSeen, left = W && W.openAt ? Math.max(0, Math.ceil(RIFT.window - (missionTime - W.openAt))) : 0; return `  ·  本体露出中！${left ? ' 残り ' + left + ' 秒' : ''}`; }
+  const n = riftOrbs(); return n ? `  ·  障壁（赤い球 残り ${n}）` : '  ·  障壁';
 }
 function spawnFunnel(parent, x, y, z) {
   const mesh = makeFunnelMesh(); scene.add(mesh);
@@ -4254,7 +4303,7 @@ function updateFunnel(f, dt) {
   } else { // stop dead, show the line, fire
     f.vel.multiplyScalar(Math.exp(-dt * 6));
     if (f.mode === 1) { if (T && f.mt > .45) f.pt.copy(T.pos).addScaledVector(T.vel, f.mt); f.aim.copy(aimDir(f.pos, f.pt)); } // line follows until 0.45 s before firing
-    if (f.mt <= 0) { if (f.mode === 1) { f.mode = 2; f.mt = .3; } else { f.mode = 0; f.mt = rand(2, 3.6) * RIFT.reload[(f.parent.stage || 0)]; f.slotT = 0; } }
+    if (f.mt <= 0) { if (f.mode === 1) { f.mode = 2; f.mt = .3; } else { f.mode = 0; f.mt = rand(2, 3.6) * RIFT.reload[(f.parent.form || 1) - 1]; f.slotT = 0; } }
   }
   f.pos.addScaledVector(f.vel, dt); const fl = floorAt(f.pos.x, f.pos.z) + 120; if (f.pos.y < fl) f.pos.y = fl;
   f.dir.copy(f.aim);
@@ -4290,7 +4339,7 @@ function beamHazard(o, dt, seen) {
   if (!n) return;
   let rec = RAID.beams.get(o); if (!rec) { rec = { meshes: [], hit: [], state: [] }; RAID.beams.set(o, rec); }
   seen.add(o);
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 12; i++) {
     if (i >= n) { if (rec.meshes[i]) rec.meshes[i].visible = false; continue; }
     const state = ex[i * 4]; if (!rec.meshes[i]) rec.meshes[i] = makeBeam(new THREE.Color(9, .5, .6));
     _ra.set(ex[i * 4 + 1], ex[i * 4 + 2], ex[i * 4 + 3]).normalize(); _rb.copy(o.pos).addScaledVector(_ra, core ? 42 : 9); const end = new V3().copy(_rb).addScaledVector(_ra, core ? 7000 : 2600);
@@ -4578,6 +4627,7 @@ function enemyMesh(code) {
     case 'G': return makeGatMesh();
     case 'N': return makeRiftMesh();
     case 'Q': return makeFunnelMesh();
+    case 'O': return makeOrbMesh();
     case 'E': case 'D': case 'K': return null;
     default: return makeJet({ body: 0x6f7a80, dark: 0x4a545a, tail: 0x5e6a70, enemy: true });
   }
@@ -4732,7 +4782,7 @@ function onWave(w) {
     radio('NIGHTJAR', { B: '超大型爆撃機「LEVIATHAN」接近！エンジン4基がシールドを張っている。まずエンジンを潰せ！', H: '空中空母「HYDRA」出現！格納庫3つがシールドを張り、艦載機を吐き出してくる。格納庫から叩け！',
       X: '…なんだあの機体は。超大型戦闘機「SERAPH」、異常な機動だ。フレアも使う、ミサイルは引きつけて撃て！',
       G: '空中要塞「CERBERUS」接近！3門のガトリングを回しながら撃ってくる。弾の帯が来たら上下に抜けろ！ガトリングがシールドの発生源だ！',
-      N: '…あれは、飛行機じゃない。いや、生き物なのか…？識別不能、「？？？」。赤い線が見えたら、その場から離れろ！' }[boss], 6, true);
+      N: '…あれは、飛行機じゃない。識別不能、「？？？」。周りの赤い球が本体を守っている、全部壊せ！赤い線が見えたら離れろ！' }[boss], 6, true);
   } else if (w === WAVES - 1) {
     showMsg('WARNING', WARN, 2.5, true); after(1, () => showMsg(D.lt + ' ENGAGED', AMBER, 3, true));
     radio('NIGHTJAR', `敵ボスの右腕、エース「${D.lt}」が出てきた！フレアを使うぞ、正面から撃つな。`, 5, true);
@@ -4744,10 +4794,10 @@ const TYPE_CODE = e => e.code || (e.boss ? 'B' : e.pod ? 'E' : e.ace ? 'A' : 'F'
 function coopEnemyList() {
   const r1 = v => Math.round(v * 10) / 10, r3 = v => Math.round(v * 1000) / 1000, out = [];
   for (const e of enemies) { if (!e.alive || !e.nid) continue;
-    const mask = e.rift ? (e.shield ? 1 : 0) : e.boss ? e.pods.reduce((m, q, i) => m | (q.alive ? 1 << i : 0), 0) : 0;
+    const mask = e.rift ? (e.shield ? 1 : 0) | (e.form === 2 ? 2 : 0) : e.boss ? e.pods.reduce((m, q, i) => m | (q.alive ? 1 << i : 0), 0) : 0;
     out.push([e.nid, TYPE_CODE(e), Math.round(e.pos.x), Math.round(e.pos.y), Math.round(e.pos.z), r3(e.dir.x), r3(e.dir.y), r3(e.dir.z), Math.round((e.roll || 0) * 100) / 100, Math.round(e.hp / e.maxHp * 100), mask]);
     if (e.ex && e.ex.length) out[out.length - 1].push(e.ex);
-    if (out.length >= 18) break; }
+    if (out.length >= 26) break; }
   return out;
 }
 function applyAIHit(nid, d, from, ram) {
@@ -4756,14 +4806,14 @@ function applyAIHit(nid, d, from, ram) {
   if (e.shield) return;
   if (e.rift) riftHit(e, clamp(d, 0, RIFT.hitCap)); else e.hp -= clamp(d, 0, 150); if (e.hp <= 0) destroy(e, true);
 }
-const PUP_CODES = ['F', 'I', 'S', 'M', 'A', 'L', 'X', 'B', 'H', 'E', 'D', 'G', 'K', 'N', 'Q'];
+const PUP_CODES = ['F', 'I', 'S', 'M', 'A', 'L', 'X', 'B', 'H', 'E', 'D', 'G', 'K', 'N', 'Q', 'O'];
 function makePuppet(id, code) {
   const T = ETYPE[code], fort = FORT[code];
   const rift = code === 'N', sub = code === 'E' || code === 'D' || code === 'K';
-  const label = fort ? fort.name : rift ? '???' : code === 'Q' ? 'FUNNEL' : code === 'K' ? 'GATLING' : code === 'E' ? 'ENGINE' : code === 'D' ? 'HANGAR' : code === 'L' ? dfNow().lt : T ? T.label : 'FTR';
+  const label = fort ? fort.name : rift ? '???' : code === 'O' ? 'RED CORE' : code === 'Q' ? 'FUNNEL' : code === 'K' ? 'GATLING' : code === 'E' ? 'ENGINE' : code === 'D' ? 'HANGAR' : code === 'L' ? dfNow().lt : T ? T.label : 'FTR';
   const q = { kind: 'air', puppet: true, id, code, label, ace: !!(T && T.ace), isBoss: !!fort || rift || code === 'X', ex: null, lt: code === 'L', stealth: !!(T && T.stealth),
     pos: new V3(), net: new V3(), dir: new V3(0, 0, -1), ndir: new V3(0, 0, -1), vel: new V3(), roll: 0, hpPct: 100, mask: 15, alive: true, at: 0, upd: -1,
-    radius: fort ? fort.radius : rift ? 70 : code === 'Q' ? 14 : sub ? 16 : (T && T.radius) || 15, speed: fort ? fort.speed : rift ? 170 : code === 'Q' ? 200 : code === 'K' ? 70 : sub ? 140 : 260 * ((T && T.spd) || 1),
+    radius: fort ? fort.radius : rift ? 70 : code === 'O' ? 17 : code === 'Q' ? 14 : sub ? 16 : (T && T.radius) || 15, speed: fort ? fort.speed : rift ? 120 : code === 'O' ? 150 : code === 'Q' ? 200 : code === 'K' ? 70 : sub ? 140 : 260 * ((T && T.spd) || 1),
     mesh: enemyMesh(code), trailT: 0, myHitT: 0, shield: false };
   if (q.mesh) scene.add(q.mesh); return q;
 }
@@ -4773,8 +4823,8 @@ function syncPuppets(list, upd) {
     let q = puppets.get(id); if (!q) { q = makePuppet(id, code); puppets.set(id, q); q.pos.set(numv(e[2]), numv(e[3]), numv(e[4])); }
     if (q.upd !== upd) { q.upd = upd; q.at = performance.now(); }
     q.net.set(numv(e[2]), numv(e[3]), numv(e[4])); q.ndir.set(numv(e[5]), numv(e[6]), numv(e[7])); if (q.ndir.lengthSq() < .01) q.ndir.set(0, 0, -1); q.ndir.normalize();
-    if (code === 'N') q.shield = !!(numv(e[10]) & 1);
-    q.ex = Array.isArray(e[11]) ? e[11].slice(0, 32).map(numv) : null;
+    if (code === 'N') { q.shield = !!(numv(e[10]) & 1); q.form = numv(e[10]) & 2 ? 2 : 1; }
+    q.ex = Array.isArray(e[11]) ? e[11].slice(0, 48).map(numv) : null;
     q.roll = clamp(numv(e[8]), -2, 2); q.hpPct = clamp(numv(e[9]), 0, 100); q.mask = numv(e[10]);
     if (FORT[code] && q.mesh) { q.shield = (q.mask & 15) !== 0; q.mesh.userData.pods.forEach((pg, i) => { pg.visible = !!(q.mask & (1 << i)); }); } }
   for (const [id, q] of puppets) if (!seen.has(id)) { removePuppet(q, true); puppets.delete(id); }
@@ -4786,7 +4836,8 @@ function stepPuppet(q, dt) {
   if (!q.mesh) return;
   if (q.code === 'G') { if (q.ex) { const want = q.ex[0] + GAT_SPIN * (q.shield ? 1 : 1.7) * a; if (q.spinA == null) q.spinA = want; q.spinA += Math.atan2(Math.sin(want - q.spinA), Math.cos(want - q.spinA)) * (1 - Math.exp(-dt * 9)); gatAnim(q.mesh, q.ex[1], dt); }
     q.mesh.quaternion.setFromAxisAngle(UP, q.spinA || 0); q.mesh.position.copy(q.pos); return; }
-  if (q.code === 'N') { q.mesh.position.copy(q.pos); _v2.copy(q.pos).add(q.dir); _m1.lookAt(_v2, q.pos, UP); q.mesh.quaternion.setFromRotationMatrix(_m1); q.mesh.userData.anim(missionTime, !!(q.ex && q.ex.length)); return; }
+  if (q.code === 'N') { q.mesh.position.copy(q.pos); _v2.copy(q.pos).add(q.dir); _m1.lookAt(_v2, q.pos, UP); q.mesh.quaternion.setFromRotationMatrix(_m1); riftLook(q.mesh, q.form || 1, q.shield, missionTime, !!(q.ex && q.ex.length)); return; }
+  if (q.code === 'O') { q.mesh.position.copy(q.pos); q.mesh.rotation.y += dt * 2.4; q.mesh.rotation.x += dt * 1.1; return; }
   if (q.code === 'Q') { q.mesh.position.copy(q.pos); q.mesh.quaternion.setFromUnitVectors(_v4.set(0, 0, 1), q.dir); return; }
   const fort = !!FORT[q.code];
   _v2.copy(q.pos).add(q.dir); _m1.lookAt(q.pos, _v2, UP); q.mesh.quaternion.setFromRotationMatrix(_m1).multiply(_q1.setFromAxisAngle(AX_Z, fort ? .12 : q.roll)); q.mesh.position.copy(q.pos);
@@ -4806,8 +4857,10 @@ function adoptPuppets() {
     if (FORT[q.code]) { const b = spawnBoss(q.code); b.pos.copy(q.pos); b.ang = Math.atan2(q.pos.x, q.pos.z); b.hp = Math.max(1, b.maxHp * q.hpPct / 100);
       b.pods.forEach((p, i) => { if (!(q.mask & (1 << i))) { p.alive = false; p.removed = true; p.part.visible = false; } }); }
     else if (q.code === 'N') { const b = spawnRift(); b.pos.copy(q.pos); b.ang = Math.atan2(q.pos.x, q.pos.z); b.hp = Math.max(1, b.maxHp * q.hpPct / 100);
-      b.stage = RIFT.gates.filter(g => q.hpPct <= g * 100 + 1).length; b.gate = b.stage < RIFT.gates.length ? Math.round(b.maxHp * RIFT.gates[b.stage]) : 0; b.shield = q.shield; }
-    else if (q.code === 'Q') { const core = enemies.find(e => e.rift) || { pos: q.pos }; const f = spawnFunnel(core, q.pos.x, q.pos.y, q.pos.z); f.guard = !!core.shield; f.hp = Math.max(1, f.maxHp * q.hpPct / 100); }
+      b.form = q.form || 1; b.gate = b.form === 1 ? Math.round(b.maxHp * RIFT.half) : 0; b.shield = q.shield; b.orbWait = 0;
+      const orbs = [...puppets.values()].filter(o => o.alive && o.code === 'O'); orbs.forEach((o, i) => { const c = spawnOrb(b, i, RIFT.orbs[b.form - 1]); c.hp = Math.max(1, c.maxHp * o.hpPct / 100); });
+      if (!b.shield) b.open = RIFT.window / 2; else if (!orbs.length) b.orbWait = 2; }
+    else if (q.code === 'Q') { const core = enemies.find(e => e.rift) || { pos: q.pos }; const f = spawnFunnel(core, q.pos.x, q.pos.y, q.pos.z); f.hp = Math.max(1, f.maxHp * q.hpPct / 100); }
     else if (ETYPE[q.code]) { const e = spawnTyped(q.code, q.pos.x, q.pos.y, q.pos.z); e.dir.copy(q.dir); e.hp = Math.max(1, e.maxHp * q.hpPct / 100); }
   }
   clearPuppets();
@@ -4815,7 +4868,7 @@ function adoptPuppets() {
 function drawCoopHud(c, s, mt, pad, blink, font, cx, cy, P) {
   const D = dfOf(mt);
   c.fillText(`CO-OP · ${D.n} · ${mt.hid ? 'UNKNOWN TARGET' : `WAVE ${mt.wave || 0}/${WAVES}`} · ROOM ` + NET.name.replace(/^sky-/, '').toUpperCase(), pad, pad); font(12, JP);
-  c.fillText(mt.hid ? '「？？？」を撃破せよ' : mt.wave === WAVES ? 'ボスを撃墜せよ' : mt.wave === WAVES - 1 ? `エース「${D.lt}」を撃墜せよ` : '敵編隊を全機撃墜せよ', pad, pad + 18 * s);
+  c.fillText(mt.hid ? '赤い球を全て壊し、「？？？」本体を撃て' : mt.wave === WAVES ? 'ボスを撃墜せよ' : mt.wave === WAVES - 1 ? `エース「${D.lt}」を撃墜せよ` : '敵編隊を全機撃墜せよ', pad, pad + 18 * s);
   if (mt.ph === 'fight') { font(22); c.fillStyle = mt.rl < 60 && blink ? WARN : HUDC; c.fillText(fmtTime(Math.max(0, mt.rl)), pad, pad + 38 * s); c.fillStyle = HUDC; }
   font(13); c.fillText('TEAM SCORE ' + String(mt.sc || 0).padStart(6, '0') + '   LIVES ' + (D.lives < 0 ? '∞' : NET.lives), pad, pad + 64 * s);
   // wingmen (top-right)
@@ -4832,7 +4885,7 @@ function drawCoopHud(c, s, mt, pad, blink, font, cx, cy, P) {
     const podName = FORT[boss.code] ? FORT[boss.code].podName : '';
     const bw = Math.min((boss.lt ? 300 : 420) * s, W - 2 * pad), bx = cx - bw / 2, by = 46 * s + 8 + 78 * s;
     font(12); c.textAlign = 'center'; c.textBaseline = 'bottom'; c.fillStyle = AMBER;
-    c.fillText(boss.label + (boss.code === 'N' && shield ? '  ·  BARRIER（ファンネルを全滅させろ）' : '') + (FORT[boss.code] ? (shield ? `  ·  SHIELD (${podName} ×${podsAlive})` : '  ·  SHIELD DOWN') : boss.lt ? '  ·  ACE' : ''), cx, by - 3);
+    c.fillText(boss.label + (boss.code === 'N' ? riftStatus(boss) : '') + (FORT[boss.code] ? (shield ? `  ·  SHIELD (${podName} ×${podsAlive})` : '  ·  SHIELD DOWN') : boss.lt ? '  ·  ACE' : ''), cx, by - 3);
     c.strokeStyle = AMBER; c.strokeRect(bx, by, bw, 8 * s); c.fillStyle = shield ? 'rgba(127,214,255,.85)' : AMBER; c.fillRect(bx + 2, by + 2, (bw - 4) * clamp(pct / 100, 0, 1), 8 * s - 4);
     c.textAlign = 'left'; c.textBaseline = 'top'; c.fillStyle = HUDC; c.strokeStyle = HUDC; }
   if (mt.ph === 'count') { font(72); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = AMBER; c.fillText(String(Math.max(1, Math.ceil(mt.rl))), cx, cy - 60 * s); c.textAlign = 'left'; c.fillStyle = HUDC; }
@@ -6415,7 +6468,7 @@ player.pos.set(0, 3000, 14500);
 resize();
 updateLoadoutSummary(); menuFocus(); setTimeout(showAchMail, 1500);
 // test hook, local dev server only
-if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__sky = { RIFT, onPhase, STORM, RAID, PFN, fireSpecial_: () => fireSpecial(), spawnBoss_: spawnBoss, opts, readOpts, launchMissile, damagePlayer, fireSpecial, rebuildPlayerMesh, makeJet, WG, setCam: v => { camView = v; }, showAchMail, sfxRadio, startBrief, enemyMesh, makeLandshipMesh, makeFactoryMesh, makeAirbase, get smoke() { return smoke; }, showMpResult, mpSnapshot, fireRail, bombBlast, ACH, achAdd, achUnlock, LO, PARTS, refreshLoadout, renderAch, renderHangar, renderCampaign, CMISSIONS, campGround, startMission, get ST() { return ST; }, get supply() { return SUPPLY; }, get brf() { return BRF; }, missiles, startBrief, briefStep: (n, dt = 1 / 30) => { for (let i = 0; i < n && state === "brief"; i++) { briefUpdate(dt); smoke.update(dt); fire.update(dt); } return BRF.t; }, setMap, CAMP, startCampaign, grounds, get result() { return missionResult; }, get mt() { return missionTime; }, NET, sun, hemi, post, water, terrain, renderer, scene, camera, sim: (n, dt = 1 / 60, fn) => { for (let i = 0; i < n; i++) { if (fn) fn(); update(dt); smoke.update(dt); fire.update(dt); water.material.uniforms.time.value += dt; updateWake(dt); updateCamera(dt, null); } }, enemies, puppets, player, nextWave: () => { for (const e of enemies) if (e.alive && !e.pod) destroy(e, true); }, boss: c => spawnBoss(c), look: o => { scene.remove(player.mesh); player.mesh = makeJet(o); scene.add(player.mesh); }, get cur() { return curTarget; }, get locked() { return locked; }, damage: (e, d, src) => damage(e, d, true, null, src), tick: sec => { for (let t = 0; t < sec; t += .05) { if (state === 'play') update(.05); else if (state === 'mlobby') netUpdate(.05); } return [NET.view && NET.view.ph, NET.view && NET.view.wave, enemies.filter(e => e.alive).length]; } };
+if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__sky = { RIFT, spawnRift_: () => spawnRift(), riftSecondForm_: b => riftSecondForm(b), onPhase, STORM, RAID, PFN, fireSpecial_: () => fireSpecial(), spawnBoss_: spawnBoss, opts, readOpts, launchMissile, damagePlayer, fireSpecial, rebuildPlayerMesh, makeJet, WG, setCam: v => { camView = v; }, showAchMail, sfxRadio, startBrief, enemyMesh, makeLandshipMesh, makeFactoryMesh, makeAirbase, get smoke() { return smoke; }, showMpResult, mpSnapshot, fireRail, bombBlast, ACH, achAdd, achUnlock, LO, PARTS, refreshLoadout, renderAch, renderHangar, renderCampaign, CMISSIONS, campGround, startMission, get ST() { return ST; }, get supply() { return SUPPLY; }, get brf() { return BRF; }, missiles, startBrief, briefStep: (n, dt = 1 / 30) => { for (let i = 0; i < n && state === "brief"; i++) { briefUpdate(dt); smoke.update(dt); fire.update(dt); } return BRF.t; }, setMap, CAMP, startCampaign, grounds, get result() { return missionResult; }, get mt() { return missionTime; }, NET, sun, hemi, post, water, terrain, renderer, scene, camera, sim: (n, dt = 1 / 60, fn) => { for (let i = 0; i < n; i++) { if (fn) fn(); update(dt); smoke.update(dt); fire.update(dt); water.material.uniforms.time.value += dt; updateWake(dt); updateCamera(dt, null); } }, enemies, puppets, player, nextWave: () => { for (const e of enemies) if (e.alive && !e.pod) destroy(e, true); }, boss: c => spawnBoss(c), look: o => { scene.remove(player.mesh); player.mesh = makeJet(o); scene.add(player.mesh); }, get cur() { return curTarget; }, get locked() { return locked; }, damage: (e, d, src) => damage(e, d, true, null, src), tick: sec => { for (let t = 0; t < sec; t += .05) { if (state === 'play') update(.05); else if (state === 'mlobby') netUpdate(.05); } return [NET.view && NET.view.ph, NET.view && NET.view.wave, enemies.filter(e => e.alive).length]; } };
 requestAnimationFrame(frame);
 })();
 </script>
