@@ -1802,10 +1802,10 @@ const PARTS = {
     { id: 'bastion', n: 'BASTION', d: '【極端】突撃重戦車。体当たりしても自分は壊れず弾き返すだけ。ぶつけて落とせ！（敵機は一撃、ボスにも大ダメージ）', hp: 2.4, turn: .62, spd: .8, cap: 200, sc: [1.18, 1.2, 1.15], shape: 'heavy', ram: true, gunN: 2, gm: .7 },
     { id: 'warthog', n: 'THUNDERBOLT', d: '【全クリ報酬】A-10C サンダーボルトII型。チタンの装甲に包まれた対地攻撃機。鈍足だが非常に硬く、機首の30mm砲の威力が1.4倍', hp: 1.75, turn: 1.0, spd: .62, cap: 170, sc: [1, 1, 1], shape: 'a10', gm: 1.4, ach: 'allclear' }],
   engine: [
-    { id: 'std', n: 'F110 標準', d: 'クセのない標準エンジン', thr: 1, w: 30 },
-    { id: 'turbo', n: 'TURBOFAN-X', d: '加速もアフターバーナーも強力。ただし重い', thr: 1.14, w: 45 },
+    { id: 'std', n: 'F110 標準', d: 'クセのない標準エンジン', thr: 1, w: 25 },
+    { id: 'turbo', n: 'TURBOFAN-X', d: '加速もアフターバーナーも強力。ただし重い', thr: 1.14, w: 40 },
     { id: 'light', n: 'LIGHT CORE', d: '軽量。そのぶん推力はやや低い', thr: .92, w: 15 },
-    { id: 'qb', n: 'TRIBURST', d: '【協力HARD報酬】3連バーストブースター。加速キーを押した瞬間、一瞬で爆発的に加速する。最大3回分で、1回分は2秒で再充填。押し続けると通常のアフターバーナー（ブレーキ同時押しのハイG旋回では消費しない）', thr: 1, w: 35, burst: 3, ach: 'coophard' }],
+    { id: 'qb', n: 'TRIBURST', d: '【協力HARD報酬】3連バーストブースター。加速キーを押した瞬間、一瞬で爆発的に加速する。最大3回分で、1回分は2秒で再充填。押し続けると通常のアフターバーナー（ブレーキ同時押しのハイG旋回では消費しない）', thr: 1, w: 30, burst: 3, ach: 'coophard' }],
   special: [
     { id: 'qaam', n: 'QAAM', d: 'AIM-9X サイドワインダー型。射程は短いが急旋回で追いかける高機動ミサイル', w: 30, ammo: 18, cd: 1.2, range: 3600, cone: .6, lock: .35, turn: 4.2, spd: 720, acc: 450, life: 6.5, vd: 34 },
     { id: 'hvaa', n: 'HVAA', d: 'MBDA ミーティア型（ラムジェット）。超高速・長射程。曲がりにくいので正面から', w: 25, ammo: 16, cd: 2, range: 8000, cone: .32, lock: .9, turn: 1.25, spd: 1150, acc: 750, life: 9, vd: 46 },
