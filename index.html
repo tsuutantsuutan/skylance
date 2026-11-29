@@ -1813,13 +1813,13 @@ const PARTS = {
     { id: '4aam', n: '4AAM', d: 'AIM-54 フェニックス型。最大4目標を同時ロックして一斉発射', w: 40, ammo: 12, cd: 3.2, range: 5000, cone: .62, lock: .25, turn: 2.4, spd: 780, acc: 400, life: 9, vd: 30, multi: 4 },
     { id: 'rkt', n: 'RKT', d: 'ハイドラ70ロケット弾（7連装ポッド）を8発一斉発射。無誘導だが近距離で強烈', w: 25, ammo: 14, cd: 1.2, range: 2500, cone: .2, lock: 99, vd: 14, kind: 'rocket' },
     { id: 'ugb', n: 'UGB', d: 'Mk-82 スネークアイ型の無誘導爆弾。爆風で周りの敵や地上施設をまとめて吹き飛ばす', w: 30, ammo: 16, cd: .8, range: 3000, cone: .3, lock: 99, vd: 30, kind: 'bomb' },
-    { id: 'tls', n: 'TLS', d: 'ポッド搭載の戦術レーザー。押しっぱなしで照射し、照準に重ねて焼き切る（エネルギー20秒）', w: 45, ammo: 20, cd: 0, range: 3500, cone: .08, lock: 99, vd: 45, kind: 'laser' },
+    { id: 'tls', n: 'TLS', d: 'ポッド搭載の戦術レーザー。押しっぱなしで照射し、照準に重ねて焼き切る（エネルギー20秒）', w: 45, ammo: 20, cd: 0, range: 3500, cone: .08, lock: 99, vd: 54, kind: 'laser' },
     { id: 'eml', n: 'EML', d: '米海軍EMRL型の電磁レールガン。太い超高速弾が一直線に貫き、後ろに重なった目標（最大5体）まで撃ち抜く', w: 40, ammo: 14, cd: 1.4, range: 7000, cone: .05, lock: 99, vd: 80, kind: 'rail', dmg: 520, pierce: 5, fat: 12 },
     // ---- unlocked by achievements ----
     { id: 'qaamr', n: 'QAAM-R', d: '【実績】IRIS-T型。QAAMの上位版で、旋回、射程、威力すべてが強化された高機動ミサイル', w: 34, ammo: 18, cd: 1.1, range: 4400, cone: .66, lock: .3, turn: 5.2, spd: 800, acc: 520, life: 7, vd: 38, dmg: 130, ach: 'msl300' },
     { id: 'bnk', n: 'BNK', d: '【実績】GBU-28型の貫通爆弾。装甲を貫いて大爆発。爆風はUGBの1.5倍、装甲目標（戦艦・空母・ボス）には2.5倍のダメージ。ただし6発だけ', w: 50, ammo: 6, cd: 1.3, range: 3000, cone: .3, lock: 99, vd: 55, kind: 'bomb', dmg: 520, rad: 210, amul: 2.5, ach: 'bomb100' },
     { id: 'emlx', n: 'EML-II', d: '【実績】レールガン改。威力800、弾がさらに太く、最大6体まで貫通する', w: 45, ammo: 14, cd: 1.2, range: 8000, cone: .05, lock: 99, vd: 110, kind: 'rail', dmg: 800, pierce: 6, fat: 22, ach: 'rail10' },
-    { id: 'tlsx', n: 'TLS-X', d: '【実績】戦術レーザー改。出力が高く、エネルギーも30秒もつ', w: 50, ammo: 30, cd: 0, range: 4200, cone: .08, lock: 99, vd: 60, kind: 'laser', dps: 260, ach: 'bossClean' },
+    { id: 'tlsx', n: 'TLS-X', d: '【実績】戦術レーザー改。出力が高く、エネルギーも30秒もつ', w: 50, ammo: 30, cd: 0, range: 4200, cone: .08, lock: 99, vd: 72, kind: 'laser', dps: 310, ach: 'bossClean' },
     { id: 'ecm', n: 'ECM/JAM', d: '電子妨害ポッド（AN/ALQ-131型）。攻撃力ゼロの支援兵装。使うと9秒間、自分を狙う敵ミサイルが誘導を失い、敵機はミサイルを撃てなくなる。自分のロックオンも3倍速。4回使用可', w: 15, ammo: 4, cd: 3, range: 0, cone: 0, lock: 99, vd: 0, kind: 'ecm' },
     { id: 'mlx8', n: 'MLM-8', d: '8連装ロックミサイル。最大8目標を素早く同時ロックして一斉発射する。重い代わりに弾数は6回分', w: 60, ammo: 6, cd: 3.6, range: 4500, cone: .7, lock: .16, turn: 2.2, spd: 760, acc: 380, life: 8, vd: 25, dmg: 85, multi: 8 },
     { id: 'ovc', n: 'OVERCLOCK', d: '高速リロード＆冷却ブースター。10秒間、ミサイル・特殊兵装・フレアの再装填が4倍速になり、ミサイルも6発補給される。3回使用可', w: 20, ammo: 3, cd: 4, range: 0, cone: 0, lock: 99, vd: 0, kind: 'ovc' },
@@ -2311,10 +2311,11 @@ function makeBeam(col) { const m = new THREE.Mesh(beamGeo, new THREE.MeshBasicMa
 function placeBeam(m, a, b, r) { m.position.copy(a); m.lookAt(b); m.scale.set(r, r, Math.max(1, a.distanceTo(b))); m.visible = true; }
 const railBeams = []; const laser = { on: false, tick: 0, mesh: null, glow: null };
 // first target whose body the ray (start, dir) passes through, within range; returns [target, distance]
-function rayHit(start, dir, range, slack) {
+const LASER_FAT = 14; // extra hit radius (m) of the player's laser
+function rayHit(start, dir, range, slack, fat = 0) {
   let best = null, bd = range;
   for (const t of aliveTargets()) { _v2.subVectors(t.pos, start); const along = _v2.dot(dir); if (along < 0 || along > bd) continue;
-    if (_v2.addScaledVector(dir, -along).length() < (t.radius || 15) * .9 + along * slack) { bd = along; best = t; } }
+    if (_v2.addScaledVector(dir, -along).length() < (t.radius || 15) * .9 + fat + along * slack) { bd = along; best = t; } }
   for (let d = 150; d < bd; d += 150) { _v3.copy(start).addScaledVector(dir, d); if (_v3.y < floorAt(_v3.x, _v3.z)) { return [null, d]; } }
   return [best, bd];
 }
@@ -2339,11 +2340,11 @@ function updateBeams(dt, inp) {
   if (!want) { laser.mesh.visible = laser.glow.visible = false; return; }
   P.sp = Math.max(0, P.sp - dt);
   const start = _v6.copy(P.pos).addScaledVector(P.fwd, 7).addScaledVector(P.up, -1);
-  const [t, d] = rayHit(start, P.fwd, sp.range, .004), end = start.clone().addScaledVector(P.fwd, d);
-  const flick = .8 + Math.random() * .4; placeBeam(laser.mesh, start, end, .35 * flick); placeBeam(laser.glow, start, end, 1.4 * flick);
+  const [t, d] = rayHit(start, P.fwd, sp.range, .012, LASER_FAT), end = start.clone().addScaledVector(P.fwd, d);
+  const flick = .8 + Math.random() * .4; placeBeam(laser.mesh, start, end, .65 * flick); placeBeam(laser.glow, start, end, 2.6 * flick);
   fire.emit(end.x, end.y, end.z, rand(-20, 20), rand(-20, 20), rand(-20, 20), .2, 3, 7, 1, .6, .4, 1, .2, .1, 1, 1);
   laser.tick -= dt;
-  if (laser.tick <= 0) { laser.tick = .12; if (t) { damage(t, (sp.dps || 160) * .12, false, sp.vd * .12, 'laser'); hitMarkT = .08; } if (SND.ctx && !SND.muted) sfxTone(880, 860, .12, .03, 'sawtooth'); }
+  if (laser.tick <= 0) { laser.tick = .12; if (t) { damage(t, (sp.dps || 195) * .12, false, sp.vd * .12, 'laser'); hitMarkT = .08; } if (SND.ctx && !SND.muted) sfxTone(880, 860, .12, .03, 'sawtooth'); }
 }
 let empEl = null;
 function empFx(on) { try { if (!empEl) { empEl = document.createElement('div'); empEl.style.cssText = 'position:fixed;inset:0;z-index:5;pointer-events:none;opacity:0;mix-blend-mode:screen;background:repeating-linear-gradient(0deg,rgba(120,200,255,.22) 0 2px,rgba(0,0,0,0) 2px 5px),radial-gradient(circle,rgba(0,0,0,0) 40%,rgba(80,160,255,.35) 100%);transition:opacity .15s'; document.body.appendChild(empEl); } empEl.style.opacity = on ? (.55 + Math.random() * .4) : 0; } catch (e) {} }
@@ -3997,7 +3998,7 @@ function stepRemote(o, dt) {
   o.trailT -= dt; if (o.trailT <= 0) { o.trailT = .05; _v3.copy(o.pos).addScaledVector(o.dir, -9); smoke.emit(_v3.x, _v3.y, _v3.z, 0, 0, 0, 2.2, 1.5, 5, .96, .97, .98, .9, .9, .92, .38, 0);
     if (o.hp < 60) smoke.emit(_v3.x, _v3.y, _v3.z, rand(-2, 2), rand(0, 3), rand(-2, 2), 2.5, 3, 16, .2, .2, .2, .45, .45, .45, .65, .5); }
   if (o.gun) { o.gunT -= dt; while (o.gunT <= 0) { fireFakeBullet(o); o.gunT += 1 / 20; } } else o.gunT = 0;
-  if (o.lz) { if (!o.beam) o.beam = makeBeam(new THREE.Color(7, .9, .6)); _v4.copy(o.pos).addScaledVector(o.dir, 7); _v5.copy(_v4).addScaledVector(o.dir, 3000); placeBeam(o.beam, _v4, _v5, .4 + Math.random() * .2); }
+  if (o.lz) { if (!o.beam) o.beam = makeBeam(new THREE.Color(7, .9, .6)); _v4.copy(o.pos).addScaledVector(o.dir, 7); _v5.copy(_v4).addScaledVector(o.dir, 3000); placeBeam(o.beam, _v4, _v5, .7 + Math.random() * .35); }
   else if (o.beam) o.beam.visible = false;
   for (const rm of o.missiles.values()) { const a = Math.min(.5, (performance.now() - rm.at) / 1000); _v4.copy(rm.net).addScaledVector(rm.dir, 700 * a);
     _v5.copy(rm.pos); rm.pos.lerp(_v4, 1 - Math.exp(-dt * 12)); rm.mesh.position.copy(rm.pos); rm.mesh.quaternion.setFromUnitVectors(NEG_Z, rm.dir);
@@ -4343,12 +4344,12 @@ function beamHazard(o, dt, seen) {
     if (i >= n) { if (rec.meshes[i]) rec.meshes[i].visible = false; continue; }
     const state = ex[i * 4]; if (!rec.meshes[i]) rec.meshes[i] = makeBeam(new THREE.Color(9, .5, .6));
     _ra.set(ex[i * 4 + 1], ex[i * 4 + 2], ex[i * 4 + 3]).normalize(); _rb.copy(o.pos).addScaledVector(_ra, core ? 42 : 9); const end = new V3().copy(_rb).addScaledVector(_ra, core ? 7000 : 2600);
-    const warn = state === 1, r = warn ? (core ? .9 : .35) : (core ? 18 : 4) * (.85 + Math.random() * .3);
+    const warn = state === 1, r = warn ? (core ? .9 : .35) : (core ? 13 : 2.6) * (.85 + Math.random() * .3);
     placeBeam(rec.meshes[i], _rb, end, r); rec.meshes[i].material.opacity = warn ? .3 + .25 * Math.sin(performance.now() / 55) : .95;
     if (warn) rec.hit[i] = false;
     else {
       if (rec.state[i] !== 2) { const d = o.pos.distanceTo(camera.position); sfxTone(core ? 220 : 900, core ? 50 : 200, core ? 1 : .3, Math.max(.02, (core ? .35 : .14) * (1 - d / 6000)), 'sawtooth'); if (core) shake = Math.max(shake, clamp(1.4 - d / 4000, 0, 1)); }
-      if (!rec.hit[i] && distToSeg(player.pos, _rb, end) < (core ? 38 : 16)) { rec.hit[i] = true; hazardHurt(core ? 85 : 22, core); }
+      if (!rec.hit[i] && distToSeg(player.pos, _rb, end) < (core ? 24 : 9)) { rec.hit[i] = true; hazardHurt(core ? 70 : 18, core); }
     }
     rec.state[i] = state;
   }
