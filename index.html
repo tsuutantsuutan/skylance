@@ -2164,7 +2164,7 @@ function damage(t, amt, byMissile, vamt, src) {
     return;
   }
   if (t.puppet) { // co-op enemy simulated by the room leader: report the hit to them
-    const L = roster()[0]; if (!L) return;
+    const L = leaderId(); if (!L) return;
     NET.hits.push([L, Math.round(amt), ++NET.hitSeq, 0, t.id]); if (NET.hits.length > 12) NET.hits.shift();
     t.myHitT = performance.now(); if (byMissile) { showMsg('HIT', HUDC); shake = Math.max(shake, .3); }
     return;
@@ -2475,7 +2475,7 @@ function ramInto(t) {
   const P = player, hard = !!P.ram || ST.ramFrame, big = !!(t.isBoss || t.boss || t.pod);
   explode(P.pos.clone(), hard ? 2.6 : 1.6); shake = 2; fx.flash = Math.max(fx.flash, hard ? .45 : .25);
   if (t.remote) { NET.hits.push([t.peer, 999, ++NET.hitSeq, 3]); trimHits(); }
-  else if (t.puppet) { const L = roster()[0]; NET.hits.push([L, hard ? 2 : 1, ++NET.hitSeq, 2, t.id]); trimHits(); t.myHitT = performance.now(); }
+  else if (t.puppet) { const L = leaderId(); NET.hits.push([L, hard ? 2 : 1, ++NET.hitSeq, 2, t.id]); trimHits(); t.myHitT = performance.now(); }
   else ramDamage(t, hard);
   if (hard) { shockwave(P.pos, 340, .9, new THREE.Color(2.6, 1.5, .6)); for (const e of aliveTargets()) if (e !== t && e.pos.distanceTo(P.pos) < 450) damage(e, e.isBoss || e.boss || e.pod ? 260 : 450, true, 90); }
   else for (const e of aliveTargets()) if (e !== t && e.pos.distanceTo(P.pos) < 180) damage(e, 120, true, 30);
@@ -3738,6 +3738,7 @@ function startMulti() {
 }
 function enterWaitRoom() {
   state = 'mlobby'; NET.rdy = 0; player.alive = false; player.frozen = false; gunFiring = false;
+  $('#pause').hidden = true; // the match can end while this player is paused
   player.pos.set(0, 3000, 14500); player.quat.identity(); player.mesh.visible = true;
   $('#mroom').hidden = false; $('#touch').hidden = true; $('#tut').hidden = true; setGuide(false, true); updateMroomUI(true);
 }
@@ -3755,6 +3756,12 @@ function spawnForRound(mt) {
 // publishes the match state in its presence; everyone follows it.
 const PHASES = ['wait', 'count', 'fight', 'rend', 'end'];
 function roster() { return [NET.me, ...remotes.keys()].filter(Boolean).sort(); }
+// The referee is whoever is already running the match (publishing mt). Picking purely by smallest id let a late
+// joiner take over with an empty state and reset the match. Only when nobody is running it does the smallest id start.
+function leaderId() {
+  const running = [...remotes.values()].filter(o => o.mt).map(o => o.peer); if (NET.mt) running.push(NET.me);
+  return running.length ? running.sort()[0] : roster()[0];
+}
 const isAlly = o => { const mt = NET.view; return !!(mt && ((mt.mode === 'coop' && o.remote) || (mt.mode === 'team' && mt.tm && o.peer in mt.tm && mt.tm[o.peer] === mt.tm[NET.me]))); };
 const inRound = id => { const mt = NET.view; return !!(mt && (mt.ph === 'count' || mt.ph === 'fight' || mt.ph === 'rend') && mt.pl.includes(id)); };
 function sanitizeMt(m) {
@@ -3847,10 +3854,10 @@ function onPhase(mt) {
 }
 function matchTick(dt) {
   if (!NET.me) return;
-  const amL = roster()[0] === NET.me;
+  const amL = leaderId() === NET.me;
   if (amL) { if (!NET.mt) NET.mt = NET.lastMt ? JSON.parse(JSON.stringify(NET.lastMt)) : { s: 1, ph: 'wait', r: 0, rl: 0, pl: [], tm: null, w: {}, mode: NET.mode, win: '', mid: '' }; leaderStep(dt); }
   else NET.mt = null;
-  const lead = amL ? null : remotes.get(roster()[0]);
+  const lead = amL ? null : remotes.get(leaderId());
   const mt = amL ? NET.mt : lead && lead.mt;
   if (!mt) return;
   NET.view = mt; NET.lastMt = mt;
@@ -3865,9 +3872,9 @@ function matchTick(dt) {
 const MROOM = { t: 0 };
 function updateMroomUI(force) {
   const now = performance.now(); if (!force && now - MROOM.t < 200) return; MROOM.t = now;
-  const mt = NET.view, lead = roster()[0], amL = lead === NET.me, list = roster();
+  const mt = NET.view, lead = leaderId(), amL = lead === NET.me, list = roster();
   $('#mrCode').textContent = 'ROOM ' + NET.name.replace(/^sky-/, '').toUpperCase();
-  $('#mrInfo').textContent = `接続: ${NET.via === 'claude' ? 'claude.ai' : NET.via === 'relay' ? 'リレー（' + (NET.broker || '') + '）' : NET.via === 'p2p' ? 'P2P' : 'テスト'}　·　${list.length} / ${MAXP} 人` + (list.length < 2 ? (m0 => m0 === 'coop' ? '　·　1人でも「準備OK」で出撃できる' : '　·　相手を待っています。友達には同じルームコードを入れてもらってね')(roster()[0] === NET.me ? NET.mode : (NET.view ? NET.view.mode : 'ffa')) : '');
+  $('#mrInfo').textContent = `接続: ${NET.via === 'claude' ? 'claude.ai' : NET.via === 'relay' ? 'リレー（' + (NET.broker || '') + '）' : NET.via === 'p2p' ? 'P2P' : 'テスト'}　·　${list.length} / ${MAXP} 人` + (list.length < 2 ? (m0 => m0 === 'coop' ? '　·　1人でも「準備OK」で出撃できる' : '　·　相手を待っています。友達には同じルームコードを入れてもらってね')(leaderId() === NET.me ? NET.mode : (NET.view ? NET.view.mode : 'ffa')) : '');
   const ul = $('#mrList'); ul.textContent = '';
   for (const id of list) {
     const me = id === NET.me, o = remotes.get(id), li = document.createElement('li');
@@ -3996,7 +4003,7 @@ function netUpdate(dt) {
   // simultaneous joiners can pick the same colour: the later id moves to a free one
   if ((NET.colT = (NET.colT || 0) - dt) <= 0) { NET.colT = 1.5;
     if ([...remotes.values()].some(o => o.color === NET.color && o.peer < NET.me)) { const used = new Set([...remotes.values()].map(o => o.color)); const free = [...Array(MAXP).keys()].find(i => !used.has(i)); if (free != null) NET.color = free; } }
-  const lead = remotes.get(roster()[0]);
+  const lead = remotes.get(leaderId());
   if (lead && lead.en) syncPuppets(lead.en, lead.upd); else if (puppets.size && (!lead || !lead.en)) { if (!NET.mt) clearPuppets(); }
   if (lead && lead.fk) syncFlak(lead.fk);
   for (const q of puppets.values()) stepPuppet(q, dt);
@@ -5734,7 +5741,7 @@ function frame(t) {
 
 /* ================= screens ================= */
 function pauseGame() { if (state !== 'play' || window.__skyNoPause) return; state = 'paused'; $('#pause').hidden = false; $('#pauseRes').hidden = !(mode === 'multi' && NET.view); $('#pauseTime').textContent = mode === 'multi' ? '対戦中は止まりません' : fmtTime(timeLeft); if (SND.ctx && mode !== 'multi') SND.ctx.suspend(); $('#resumeBtn').focus(); }
-function resumeGame() { if (state !== 'paused') return; post.first = true; state = 'play'; $('#pause').hidden = true; if (SND.ctx) SND.ctx.resume(); last = performance.now(); }
+function resumeGame() { if (state !== 'paused') { $('#pause').hidden = true; return; } post.first = true; state = 'play'; $('#pause').hidden = true; if (SND.ctx) SND.ctx.resume(); last = performance.now(); }
 function showResult() {
   setGuide(false, true);
   state = 'result'; $('#touch').hidden = true; timeScale = 1; slowmoT = 0;
@@ -5873,8 +5880,8 @@ $('#guideBtn').addEventListener('click', () => setGuide(!opts.guide));
 $('#kbReset').addEventListener('click', () => { kbStop(); for (const id in BIND_DEF) BIND[id] = BIND_DEF[id].slice(); saveBinds(); renderKeyCfg(); refreshKeyText(); $('#kbMsg').textContent = '初期設定に戻したよ'; });
 renderKeyCfg(); refreshKeyText();
 $('#readyBtn').addEventListener('click', () => { NET.rdy = NET.rdy ? 0 : 1; updateMroomUI(true); sfxTone(700, 1050, .1, .06, 'triangle'); });
-document.querySelectorAll('#mrModeRow [data-mode]').forEach(b => b.addEventListener('click', () => { if (roster()[0] !== NET.me) return; NET.mode = b.dataset.mode; updateMroomUI(true); }));
-document.querySelectorAll('#mrDiffRow [data-diff]').forEach(b => b.addEventListener('click', () => { if (roster()[0] !== NET.me) return; NET.diff = b.dataset.diff; updateMroomUI(true); }));
+document.querySelectorAll('#mrModeRow [data-mode]').forEach(b => b.addEventListener('click', () => { if (leaderId() !== NET.me) return; NET.mode = b.dataset.mode; updateMroomUI(true); }));
+document.querySelectorAll('#mrDiffRow [data-diff]').forEach(b => b.addEventListener('click', () => { if (leaderId() !== NET.me) return; NET.diff = b.dataset.diff; updateMroomUI(true); }));
 $('#mrLeave').addEventListener('click', toTitle);
 $('#achClose').addEventListener('click', () => { $('#ach').hidden = true; });
 $('#hgAch').addEventListener('click', renderAch); $('#cbAch').addEventListener('click', renderAch);
@@ -5910,7 +5917,24 @@ function resize() {
 addEventListener('resize', resize);
 addEventListener('pointerup', () => { touch.sp = false; }); addEventListener('pointercancel', () => { touch.sp = false; });
 // keep the waiting room alive while the tab is in the background (rAF stops there)
-setInterval(() => { if (document.hidden && state === 'mlobby') { netUpdate(.25); updateMroomUI(); } }, 250);
+// Hidden tabs get no animation frames. The network keeps sending, so a hidden referee used to freeze everyone
+// (countdown stuck at 4). Drive multiplayer from timers meanwhile; a Worker timer is not throttled like page timers.
+let bgLast = 0;
+function bgAutopilot(dt) { // hold the unattended jet level, above the ground and inside the combat area
+  const P = player; if (!P.alive || P.frozen) return;
+  const yaw = Math.hypot(P.pos.x, P.pos.z) > 13000 ? Math.atan2(P.pos.x, P.pos.z) : Math.atan2(-P.fwd.x, -P.fwd.z);
+  const climb = P.pos.y - floorAt(P.pos.x, P.pos.z) < 900 ? .3 : 0;
+  _q1.setFromAxisAngle(UP, yaw).multiply(new Q4().setFromAxisAngle(AX_X, climb)); P.quat.slerp(_q1, 1 - Math.exp(-dt * 2));
+}
+function bgTick() {
+  if (!document.hidden || mode !== 'multi' || !NET.room) { bgLast = 0; return; }
+  const now = performance.now(); if (bgLast && now - bgLast < 40) return;
+  let left = bgLast ? Math.min((now - bgLast) / 1000, 2) : .05; bgLast = now;
+  if (state === 'mlobby') { netUpdate(left); updateMroomUI(); return; }
+  while (left > .001 && (state === 'play' || state === 'paused')) { const d = Math.min(left, .05); left -= d; bgAutopilot(d); update(d); smoke.update(d); fire.update(d); }
+}
+setInterval(bgTick, 250);
+try { new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 100)'], { type: 'text/javascript' }))).onmessage = bgTick; } catch (e) {}
 document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') pauseGame(); });
 
 quality = (() => { try { return JSON.parse(localStorage.getItem('skylance-opts') || '{}').quality || 'high'; } catch (e) { return 'high'; } })();
