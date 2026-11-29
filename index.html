@@ -5936,6 +5936,8 @@ function bgTick() {
 setInterval(bgTick, 250);
 try { new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 100)'], { type: 'text/javascript' }))).onmessage = bgTick; } catch (e) {}
 document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') pauseGame(); });
+// engine loops are only adjusted while frames are drawn, so a hidden tab would keep droning: silence it until it is visible again
+document.addEventListener('visibilitychange', () => { if (SND.master) SND.master.gain.value = document.hidden || SND.muted ? 0 : .55 * SND.vol; });
 
 quality = (() => { try { return JSON.parse(localStorage.getItem('skylance-opts') || '{}').quality || 'high'; } catch (e) { return 'high'; } })();
 renderer.setPixelRatio(pixelRatioFor(quality)); sun.castShadow = quality !== 'low'; LOWQ.value = quality === 'low' ? 1 : 0;
