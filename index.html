@@ -5637,6 +5637,33 @@ const CMISSIONS = [
 { const order = [1, 2, 4, 5, 6, 3, 7, 8, 9, 10], byKey = Object.fromEntries(CMISSIONS.map(m => [m.id, m]));
   const re = order.map((k, i) => Object.assign(byKey[k], { key: k, id: i + 1 })); CMISSIONS.length = 0; CMISSIONS.push(...re); }
 
+// ---- how to get an S in each story mission (ids are the play order). Point values come from the mission scripts above.
+const RANK_STD = [21000, 19000, 16500]; // S, A, B
+const rankAt = m => (m && m.rankAt) || RANK_STD;
+const RANK_GUIDE = {
+  1: ['巡航ミサイルは6発の編隊で来る。1編隊を続けて落とすと +2,250点。4編隊ぜんぶで狙う', '機銃でも落とせる。1発落としたら8秒以内に次を落とす', '護衛機4機（46秒に出現）も、ミサイルの列とつなげると連続ボーナスが伸びる'],
+  2: ['この面だけ敵が少ないので、S の基準は14,500点', '60秒に戦闘機3機の増援が来る。それより前に全滅させるとクリアになって増援分の点が消えるので、戦闘機を1機は残しておく', '偵察機は逃がすと失敗。先に偵察機、そのあと残りをまとめて続けて撃墜する'],
+  3: ['SAM 4基は倒さなくてもクリアできるが、1基800点。最後のレーダーを壊す前に全部壊す', 'わざと高度150m以上を飛んで探知されると、迎撃機が2機ずつ増える（1機900点）。3回ほど呼んで撃墜すると点が足りる（呼べるのは25秒に1回まで）', '地上目標が近いところは、8秒以内に続けて壊して連続ボーナスを取る'],
+  4: ['ジャッカルは撃退だけだと点が入らない。逃げるところを追って撃墜すると +6,000点。S にはこれがほぼ必須', '撃墜まで入れて3分以内にクリアできれば届く', '連続撃破ができれば、そのぶん時間に余裕ができる'],
+  5: ['全部倒せば敵の点は約16,300点。2分20秒以内にクリアできれば S にかなり近い', '遅くなっても、2〜3機を8秒以内に続けて倒す場面があれば届く', '75秒に北から増援4機。北寄りで待つと早く片づく'],
+  6: ['クリアに必要なのは戦艦2隻と輸送艦6隻だけ。護衛艦も沈めるとボーナスで、点が大きく伸びる', '護衛艦を何隻か沈めて早めに帰れば S は取りやすい', '爆弾やレールガンで、固まっている艦をまとめて沈めると連続ボーナスも入る'],
+  7: ['いちばん難しい面。輸送機の到着時間は決まっていて、時間ボーナスは約3,000点で固定。連続撃破ボーナスが3,900点以上必要', '敵の波ごとに倒すだけだと A 止まり。第1波（20秒）の敵を第2波（75秒）まで残して、合わせて8機以上を8秒以内ずつ続けて倒す', '敵を残すあいだは輸送機が撃たれるので、残りの耐久に注意する'],
+  8: ['150秒たっても格納庫が残っていると敵機6機が緊急発進する（+5,800点）。わざと格納庫を1棟残して出させ、全部撃墜するのが近道', '対空砲10基（1基700点）は全部壊さないとクリアできない', '緊急発進した敵機を続けて撃墜すると、確実に S に届く'],
+  9: ['クリアすれば S。敵の点が高いので、時間がかかっても届く', '格納庫3つを壊してから HYDRA 本体、最後にジャッカルを撃墜する'],
+  10: ['クリアすればほぼ S。SERAPH 本体が15,000点', '無人機も倒しておくと余裕ができる（1機600点）', 'SERAPH は150秒に出る。出たら早めに撃墜するほど時間ボーナスが増える']
+};
+CMISSIONS[1].rankAt = [14500, 12500, 11000]; // 残された翼: even a perfect run tops out near 19,500, so the common line could never be reached
+function renderRankGuide(m) {
+  let box = document.getElementById('cbRank');
+  if (!box) { const at = $('#cbLock'); if (!at) return;
+    const css = document.createElement('style'); css.textContent = '#cbRank{margin:0 0 14px;border:1px solid var(--hud-dim);background:rgba(141,255,180,.05);padding:8px 12px;font-size:12.5px;line-height:1.7}#cbRank summary{cursor:pointer;font-weight:700;color:var(--hud)}#cbRank ul{margin:6px 0 4px;padding-left:1.3em}#cbRank p{margin:4px 0 0;color:var(--muted);font-size:11.5px}'; document.head.append(css);
+    box = document.createElement('details'); box.id = 'cbRank'; box.open = true; at.before(box); }
+  const tips = !m.extra && RANK_GUIDE[m.id]; box.hidden = !tips; if (!tips) return;
+  const [S, A, B] = rankAt(m), best = (campSave.get().ranks || {})[m.id], n = v => v.toLocaleString('en-US');
+  box.innerHTML = `<summary>S ランク攻略 — TOTAL ${n(S)} 点以上${best ? `（自己ベスト ${best}）` : ''}</summary><ul>${tips.map(t => `<li>${t}</li>`).join('')}</ul>`
+    + `<p>TOTAL ＝ 撃破スコア ＋ 残り時間（秒）×10 − 受けたダメージ（%）×20。8秒以内に続けて倒すと、2機目から +150、+300、+450… と増える。A は ${n(A)}、B は ${n(B)} 点以上。初心者モードでは S は付かない。</p>`;
+}
+
 // ================= EXTRA chapter: the iron coast =================
 const XMISSIONS = [
   { id: 11, tag: 'E1', extra: true, title: '工場破壊作戦', en: 'Factory Strike', map: 'coast', time: 600, supply: false,
@@ -6323,6 +6350,7 @@ function renderCampaign() {
   $('#cbKicker').textContent = `${m.extra ? 'Extra' : 'Mission'} ${mtag(m)} · ${MAPS[m.map].name} · ${sky} · 制限時間 ${fmtTime(m.time)}`;
   $('#cbTitle').textContent = `${m.title}  —  ${m.en}`; $('#cbStory').textContent = m.story;
   $('#cbFacts').innerHTML = m.facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  renderRankGuide(m);
   const lk = $('#cbLock'); lk.hidden = !m.lock; lk.textContent = '';
   if (m.lock) { const ids = lockChoices(m); if (!ids.includes(CAMP.lockPick)) CAMP.lockPick = ids[0];
     const lab = document.createElement('span'); lab.className = 'note'; lab.textContent = '固定武器（このミッションはこの中から1つ）：'; lk.append(lab);
@@ -6403,8 +6431,10 @@ function showResult() {
   const rows = [['撃破数', kills], ['撃破スコア', score], ['残り時間ボーナス', win ? '+' + tb : '—'], ['被弾ペナルティ', win ? '−' + dmgPen : '—'], ['最大G', player.maxG.toFixed(1) + ' G'], ['経過時間', fmtTime(missionTime)], ['TOTAL', total]];
   if (!win) rows.unshift(['原因', player.failReason || '—']);
   $('#stats').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
-  const rk = !win ? '—' : opts.beginner ? 'EASY' : total >= 21000 ? 'S' : total >= 19000 ? 'A' : total >= 16500 ? 'B' : 'C';
+  const [rS, rA, rB] = rankAt(mode === 'mission' ? CAMP.m : null);
+  const rk = !win ? '—' : opts.beginner ? 'EASY' : total >= rS ? 'S' : total >= rA ? 'A' : total >= rB ? 'B' : 'C';
   $('#rank').textContent = rk;
+  if (win && !opts.beginner) $('#stats').innerHTML += `<dt>S ランクまで</dt><dd>${total >= rS ? '達成' : 'あと ' + (rS - total) + ' 点'}</dd>`;
   if (win && CAMP.m && !CAMP.m.extra && achOn()) { const sv = campSave.get(); sv.ranks = sv.ranks || {}; const ord = 'CBAS'; if (ord.indexOf(rk) > ord.indexOf(sv.ranks[CAMP.m.id] || '-')) { sv.ranks[CAMP.m.id] = rk; campSave.set(sv); }
     if (Object.values(sv.ranks).filter(r => r === 'S').length >= 10) achUnlock('allS'); }
   if (ACH.session.length) { $('#stats').innerHTML += ACH.session.map(a => `<dt>🏆 実績解放</dt><dd>${a.n}（${a.rw}）</dd>`).join(''); }
