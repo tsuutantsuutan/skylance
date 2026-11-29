@@ -500,6 +500,14 @@ function groundAt(x, z) {
   return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
 }
 const floorAt = (x, z) => Math.max(groundAt(x, z), 0);
+// height of the surface as it is drawn (two triangles per cell). On cliffs it differs from the bilinear groundAt by tens of metres.
+function meshAt(x, z) {
+  const fx = (x + HALF) / CELL, fz = (z + HALF) / CELL;
+  if (fx < 0 || fz < 0 || fx >= T_SEG || fz >= T_SEG) return -420;
+  const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, i = iz * (T_SEG + 1) + ix;
+  const a = HG[i], d = HG[i + 1], b = HG[i + T_SEG + 1], c = HG[i + T_SEG + 2];
+  return tx + tz <= 1 ? a + (d - a) * tx + (b - a) * tz : c + (b - c) * (1 - tx) + (d - c) * (1 - tz);
+}
 
 /* ================= renderer / scene ================= */
 const glCanvas = $('#gl');
@@ -5045,6 +5053,24 @@ function campSpot(o = {}) {
   }
   const x = rand(x0, x1), z = rand(z0, z1); return [x, z, Math.max(groundAt(x, z), 0)];
 }
+// nearest spot to (x, z) where a whole footprint of radius r rests on the drawn surface; returns [x, z, height to stand on]
+function flatSpot(x, z, r, away = [], gap = 0) {
+  let best = null, bestScore = 1e9;
+  for (let d = 0; d <= 1500; d += 25) {
+    const n = d ? Math.ceil(d * 6.283 / 40) : 1;
+    for (let k = 0; k < n; k++) {
+      const an = k / n * 6.283, px = x + Math.cos(an) * d, pz = z + Math.sin(an) * d;
+      if (away.some(p => Math.hypot(p[0] - px, p[1] - pz) < gap)) continue;
+      let lo = 1e9, hi = -1e9;
+      for (let u = -2; u <= 2; u++) for (let v = -2; v <= 2; v++) { const h = meshAt(px + u * r / 2, pz + v * r / 2); if (h < lo) lo = h; if (h > hi) hi = h; }
+      if (lo < 2) continue; // not in the water
+      const tilt = hi - lo, spot = [px, pz, hi + .4]; // standing on the highest point: nothing is ever buried
+      if (tilt <= Math.max(1.5, r * .07)) return spot;
+      if (tilt + d * .01 < bestScore) { bestScore = tilt + d * .01; best = spot; }
+    }
+  }
+  return best || [x, z, Math.max(meshAt(x, z), 0) + 1];
+}
 // ---- meshes ----
 // ---- warships: modelled on real classes (Arleigh Burke DD, Ticonderoga CG, Iowa-class BB, Newport-class LST) ----
 const SM = (() => { const m = (c, r = .7, me = .35) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: me });
@@ -5578,10 +5604,11 @@ const CMISSIONS = [
     start() {
       const [x0, z0] = CANYON[0], [x1, z1] = CANYON[1]; player.pos.set(x0, 260, z0); player.speed = 260;
       player.quat.setFromUnitVectors(NEG_Z, _v1.set(x1 - x0, 0, z1 - z0).normalize());
-      for (let i = 1; i < CANYON.length - 2; i++) { const [ax, az] = CANYON[i]; for (const sd of [-1, 1]) { const x = ax + sd * 700 + rand(-200, 200), z = az + rand(-400, 400); campGround('AA', x, z, groundAt(x, z)); } }
+      const placed = [];
+      for (let i = 1; i < CANYON.length - 2; i++) { const [ax, az] = CANYON[i]; for (const sd of [-1, 1]) { const s = flatSpot(ax + sd * 700 + rand(-200, 200), az + rand(-400, 400), 12, placed, 200); placed.push(s); campGround('AA', s[0], s[1], s[2]); } }
       const [bx, bz] = CANYON[CANYON.length - 1], away = [];
-      for (let i = 0; i < 4; i++) { const s = campSpot({ x0: bx - 2500, x1: bx + 1500, z0: bz - 1000, z1: bz + 2500, hMin: -9, hMax: 9000, away, gap: 500 }); away.push(s); campGround('HANGAR', s[0], s[1], s[2]); }
-      { const s = campSpot({ x0: bx - 3000, x1: bx + 2000, z0: bz - 2000, z1: bz + 3000, hMin: -9, hMax: 9000, away }); campGround('RADAR', s[0], s[1], s[2]); }
+      for (let i = 0; i < 4; i++) { const c = campSpot({ x0: bx - 2500, x1: bx + 1500, z0: bz - 1000, z1: bz + 2500, hMin: -9, hMax: 9000, away, gap: 500 }), s = flatSpot(c[0], c[1], 48, [...away, ...placed], 400); away.push(s); campGround('HANGAR', s[0], s[1], s[2]); }
+      { const c = campSpot({ x0: bx - 3000, x1: bx + 2000, z0: bz - 2000, z1: bz + 3000, hMin: -9, hMax: 9000, away }), s = flatSpot(c[0], c[1], 36, [...away, ...placed], 400); campGround('RADAR', s[0], s[1], s[2]); }
       CAMP.f.clock = 150; campAlly('WREN', 0xe07a2a, x0 + 200, 400, z0 + 300);
       radio('NIGHTJAR', '峡谷に進入。150秒で基地の格納庫を潰せ。'); radio('WREN', '谷の底を行くよ、ケストレル。土煙を上げてね！', 4);
     },
