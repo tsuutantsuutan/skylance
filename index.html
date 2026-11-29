@@ -5071,6 +5071,19 @@ function flatSpot(x, z, r, away = [], gap = 0) {
   }
   return best || [x, z, Math.max(meshAt(x, z), 0) + 1];
 }
+// a start point near x = cx from which a fleet sailing south for `run` metres, `half` wide, stays on water the whole way
+function seaLane(cx, o) {
+  const { spread = 700, z0, z1, run, half, away = [], gap = 1500 } = o;
+  const clear = (x, z, len) => { for (let zz = z - 300; zz <= z + len + 300; zz += 60) for (let k = -4; k <= 4; k++) if (meshAt(x + k * half / 4, zz) > -4) return false; return true; };
+  for (const share of [1, .75, .5, .3, .15, 0]) { // if no lane is long enough, take a shorter one (the ships then hold off the shore)
+    for (let k = 0; k < 700; k++) {
+      const w = spread + k * 3.5, x = cx + rand(-w, w), z = rand(z0, z1);
+      if (Math.abs(x) > 15000 || away.some(p => Math.hypot(p[0] - x, p[1] - z) < gap)) continue;
+      if (clear(x, z, run * share)) return [x, z, 0];
+    }
+  }
+  return campSpot({ sea: true, x0: cx - spread, x1: cx + spread, z0, z1, away, gap });
+}
 // ---- meshes ----
 // ---- warships: modelled on real classes (Arleigh Burke DD, Ticonderoga CG, Iowa-class BB, Newport-class LST) ----
 const SM = (() => { const m = (c, r = .7, me = .35) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: me });
@@ -5402,6 +5415,8 @@ function campAI(e, dt) {
 }
 function shipStep(g, dt) {
   if (!g.vel.lengthSq()) return;
+  if (g.holdAtShore) { const sp = g.vel.length(); const ux = g.vel.x / sp, uz = g.vel.z / sp, hw = g.type === 'CV' ? 70 : 25;
+    for (const k of [-1, -.5, 0, .5, 1]) if (meshAt(g.pos.x + ux * 280 - uz * k * hw, g.pos.z + uz * 280 + ux * k * hw) > -4) { g.vel.set(0, 0, 0); return; } } // never sail into land
   g.pos.addScaledVector(g.vel, dt); g.mesh.position.set(g.pos.x, Math.sin(missionTime * .6 + g.pos.x) * .4, g.pos.z);
   g.mesh.rotation.y = Math.atan2(-g.vel.x, -g.vel.z); g.mesh.rotation.z = Math.sin(missionTime * .5 + g.pos.z) * .015;
   if (Math.random() < dt * 14) { const k = g.type === 'BB' ? 55 : 30; smoke.emit(g.pos.x - g.vel.x / g.vel.length() * k + rand(-4, 4), .4, g.pos.z - g.vel.z / g.vel.length() * k + rand(-4, 4), 0, 0, 0, 6, 6, 26, .93, .95, .98, .86, .89, .92, .35, 0); }
@@ -5752,8 +5767,9 @@ const XMISSIONS = [
     facts: [['目的', '敵空母3隻の撃沈'], ['敗北', '撃墜される・時間切れ'], ['補給', '味方の空母・基地の上を低空（200m以下）で通ると補給できる'], ['注意', '空母から艦載機が発進し続ける。長引くほど不利']],
     start() {
       player.pos.set(0, 2200, 14000); const away = [];
-      for (const dx of [-3000, 0, 3000]) { const sp = campSpot({ sea: true, x0: dx - 700, x1: dx + 700, z0: -12500, z1: -8500, away, gap: 1500 }); away.push(sp);
-        const cv = campGround('CV', sp[0], sp[1], 0, { rot: 0, cap: 4 }); cv.vel.set(0, 0, 9); cv.label = 'CARRIER'; const dd = campGround('DD', sp[0] + 420, sp[1] + 200, 0, { rot: 0 }); dd.vel.set(0, 0, 9); const dd2 = campGround('CG', sp[0] - 420, sp[1] + 200, 0, { rot: 0 }); dd2.vel.set(0, 0, 9); }
+      for (const dx of [-3000, 0, 3000]) { const sp = seaLane(dx, { z0: -12500, z1: -8500, run: 9 * 780, half: 480, away, gap: 1500 }); away.push(sp);
+        const cv = campGround('CV', sp[0], sp[1], 0, { rot: 0, cap: 4 }); cv.vel.set(0, 0, 9); cv.label = 'CARRIER'; const dd = campGround('DD', sp[0] + 420, sp[1] + 200, 0, { rot: 0 }); dd.vel.set(0, 0, 9); const dd2 = campGround('CG', sp[0] - 420, sp[1] + 200, 0, { rot: 0 }); dd2.vel.set(0, 0, 9);
+        for (const sh of [cv, dd, dd2]) sh.holdAtShore = true; }
       after(45, () => { squad('F', 4, 0, 2400, -14000, 0); radio('NIGHTJAR', '敵の迎撃部隊4機！ 空母の護衛だ！', 3.5, true); });
       radio('NIGHTJAR', '空母が3隻、横並びで進んでくる。艦載機が出る前に叩けるだけ叩け。'); radio('GRIFFON', 'でかいな…。ミサイルで削るのは無理だ、爆弾かレールガンを使え。', 4.5);
     },
@@ -5769,7 +5785,7 @@ const XMISSIONS = [
       player.pos.set(0, 2200, 14000);
       const c = campSpot({ x0: -5500, x1: 5500, z0: -9500, z1: -4000, hMin: 6, hMax: 220 }); CAMP.f.land = campLandship(c[0], c[1], c[2], rand(-.4, .4));
       const away = [];
-      for (const dx of [-4500, 4500]) { const sp = campSpot({ sea: true, x0: dx - 1500, x1: dx + 1500, z0: -12500, z1: -7500, away, gap: 2500 }); away.push(sp); const cv = campGround('CV', sp[0], sp[1], 0, { rot: 0, cap: 3 }); cv.vel.set(0, 0, 8); }
+      for (const dx of [-4500, 4500]) { const sp = seaLane(dx, { spread: 1500, z0: -12500, z1: -7500, run: 8 * 900, half: 120, away, gap: 2500 }); away.push(sp); const cv = campGround('CV', sp[0], sp[1], 0, { rot: 0, cap: 3 }); cv.vel.set(0, 0, 8); cv.holdAtShore = true; }
       after(60, () => { squad('F', 4, 0, 2400, -14000, 0); radio('NIGHTJAR', '迎撃機が来る！ 地上と海、どちらも気を抜くな！', 3.5, true); });
       after(180, () => { squad('I', 4, 0, 3000, -14000, 0); radio('NIGHTJAR', '増援だ！ 長引くと押し切られるぞ！', 3.5, true); });
       radio('NIGHTJAR', '陸上戦艦に空母2隻。これが最後の防衛線だ。…全機、持ちこたえろ。'); radio('WREN', 'ケストレル、ここを守れば終わりだよ。いこう！', 4);
