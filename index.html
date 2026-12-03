@@ -1252,7 +1252,43 @@ function makeJet(o) {
   addGear(g, u, D, shape, metal, body);
   g.userData = u;
   g.traverse(m => { if (m.isMesh && m.material && !m.material.transparent && (m.material.isMeshStandardMaterial)) { m.castShadow = true; m.receiveShadow = true; } });
+  if (o.acc && !enemy) addAcc(g, o.acc, u);
   return g;
+}
+// cosmetic accessories (BOSS RUSH rewards). Pure decoration: animated in onBeforeRender, no effect on stats or hit boxes.
+function addAcc(g, id, u) {
+  const T = () => performance.now() / 1000, grp = new THREE.Group(); grp.name = 'acc';
+  const glow = (col, sc) => { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: col, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); sp.scale.setScalar(sc); sp.frustumCulled = false; return sp; };
+  const L = u.tips[0], R = u.tips[1], nz = u.exh[1];
+  if (id === 'pennant') {
+    [[L, 0xffc94a], [R, 0xff5a47]].forEach(([tip, col]) => {
+      const geo = new THREE.PlaneGeometry(.55, 7, 1, 12); geo.rotateX(-Math.PI / 2); geo.translate(0, 0, 3.5);
+      const base = Float32Array.from(geo.attributes.position.array), m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }));
+      m.position.copy(tip); m.frustumCulled = false;
+      m.onBeforeRender = () => { const a = geo.attributes.position, t = T(); for (let i = 0; i < a.count; i++) { const z = base[i * 3 + 2], k = z / 7; a.array[i * 3 + 1] = Math.sin(z * 1.1 - t * 9) * .55 * k; a.array[i * 3] = base[i * 3] + Math.sin(z * .8 - t * 7 + 1) * .35 * k; } a.needsUpdate = true; };
+      grp.add(m); const gl = glow(new THREE.Color(col).multiplyScalar(3), 2.2); gl.position.copy(tip); grp.add(gl);
+    });
+  } else if (id === 'lights') {
+    [[L, new THREE.Color(5, .3, .2)], [R, new THREE.Color(.3, 4, .8)]].forEach(([tip, col], i) => {
+      const gl = glow(col, 3); gl.position.copy(tip); gl.onBeforeRender = () => gl.scale.setScalar(3 * (.65 + .35 * Math.sin(T() * 5 + i * 1.6))); grp.add(gl);
+    });
+    const st = glow(new THREE.Color(8, 8, 8), 4); st.position.set(0, .9, nz.z); st.onBeforeRender = () => st.scale.setScalar((T() * 1.3) % 1 < .07 ? 5 : .01); grp.add(st);
+  } else if (id === 'halo') {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.6, .09, 8, 56), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 3.4, 3.8) })), ring2 = new THREE.Mesh(new THREE.TorusGeometry(1.7, .06, 8, 48), ring.material);
+    ring.position.set(0, nz.y, nz.z + 2.8); ring2.position.set(0, nz.y, nz.z + 4.4); ring.frustumCulled = ring2.frustumCulled = false;
+    for (const [rg, r] of [[ring, 2.6], [ring2, 1.7]]) { const bead = glow(new THREE.Color(.6, 1.6, 1.8), 1.1); bead.position.set(r, 0, 0); rg.add(bead); }
+    ring.onBeforeRender = () => { ring.rotation.z = T() * 1.8; ring2.rotation.z = -T() * 2.6; };
+    grp.add(ring, ring2);
+  } else if (id === 'orbit') {
+    const rad = Math.max(3.2, R.x * .8);
+    for (let k = 0; k < 3; k++) {
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(.42, 12, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(7, .5, .3) })); orb.frustumCulled = false;
+      orb.add(glow(new THREE.Color(4, .4, .25), 2.3));
+      orb.onBeforeRender = () => { const a = T() * 1.7 + k * Math.PI * 2 / 3; orb.position.set(Math.cos(a) * rad, .8 + Math.sin(T() * 2.2 + k * 2) * .5, Math.sin(a) * rad * .9); };
+      grp.add(orb);
+    }
+  } else return;
+  g.add(grp);
 }
 // nozzle petal texture: alternating "turkey feather" plates
 const PETALS = (() => { const c = document.createElement('canvas'); c.width = 256; c.height = 32; const g = c.getContext('2d'); for (let i = 0; i < 16; i++) { g.fillStyle = i % 2 ? '#8a8b8d' : '#5e5f61'; g.fillRect(i * 16, 0, 16, 32); g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(i * 16, 0, 1, 32); } g.fillStyle = 'rgba(40,30,20,.5)'; g.fillRect(0, 22, 256, 10); const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; return t; })();
@@ -1968,6 +2004,12 @@ const PARTS = {
     { id: 'a1', n: '追加装甲 I', d: '耐久 +15%／旋回 -3%', w: 20, hp: .15, turn: -.03 },
     { id: 'a2', n: '追加装甲 II', d: '耐久 +35%／旋回 -7%', w: 40, hp: .35, turn: -.07 },
     { id: 'a3', n: '追加装甲 III', d: '【実績】耐久 +55%／旋回 -11%', w: 60, hp: .55, turn: -.11, ach: 'nohit' }],
+  acc: [
+    { id: 'none', n: 'なし', d: 'アクセサリーなし' },
+    { id: 'pennant', n: 'VICTOR PENNANT', d: '【ボスラッシュ】翼端からたなびく2本の軍旗リボン', ach: 'rush' },
+    { id: 'lights', n: 'BEACONS', d: '【ボスラッシュ】翼端の航法灯（赤・緑）と尾部ストロボが明滅', ach: 'rush' },
+    { id: 'halo', n: 'HALO WAKE', d: '【ボスラッシュ】機体の後ろで回る光の輪', ach: 'rush' },
+    { id: 'orbit', n: 'RED ORBIT', d: '【ボスラッシュ HARD】赤い球が機体のまわりを周回する', ach: 'rushHard' }],
   paint: [
     { n: 'GRAY GHOST', body: 0x9aa5ae, dark: 0x5f6870, tail: 0x2d4a6a }, { n: 'DESERT', body: 0xb9a882, dark: 0x7a6a4a, tail: 0x8a4a1c },
     { n: 'NAVY', body: 0x5a6f8c, dark: 0x2e3a4c, tail: 0xd8d8d8 }, { n: 'CRIMSON', body: 0x8c3a3a, dark: 0x3a2020, tail: 0x1a1a1a },
@@ -1981,6 +2023,8 @@ const campSave_init = () => { try { return (JSON.parse(localStorage.getItem('sky
 try { const a = JSON.parse(localStorage.getItem('skylance-ach') || '{}'); if (a.u) ACH.u = a.u; if (a.c) ACH.c = a.c; if (Array.isArray(a.p)) ACH.pend = a.p; } catch (e) {}
 const achSave = () => { try { localStorage.setItem('skylance-ach', JSON.stringify({ u: ACH.u, c: ACH.c, p: ACH.pend })); } catch (e) {} };
 const ACH_DEF = [
+  { id: 'rush', n: 'ボスラッシュ踏破', d: 'マルチ BOSS RUSH をノーマル以上でクリア', rw: '機体アクセサリー VICTOR PENNANT / BEACONS / HALO WAKE' },
+  { id: 'rushHard', n: '鋼の五連戦', d: 'マルチ BOSS RUSH をハードでクリア', rw: '機体アクセサリー RED ORBIT' },
   { id: 'camp10', n: '落ちない槍', d: 'キャンペーン全10話をクリア', rw: 'EXTRA 追加章（全12話）が開放', pr: () => [Math.min(10, campCleared()), 10] },
   { id: 'nohit', n: '無傷の槍', d: '1回も被弾せずにミッションをクリア', rw: '追加装甲 III' },
   { id: 'allS', n: '全話S評価', d: 'キャンペーン全10話でS評価を取る', rw: '塗装 GOLDEN LANCE', pr: () => [Object.values(campSave.get().ranks || {}).filter(r => r === 'S').length, 10] },
@@ -2010,13 +2054,13 @@ function achAdd(key, n = 1, force) {
   for (const a of ACH_DEF) if (a.cnt === key && !ACH.u[a.id] && ACH.c[key] >= a.need) achUnlock(a.id);
   if (key !== 'low' || ACH.c.low % 15 < n) achSave();
 }
-const LO = { frame: 0, engine: 0, special: 0, gun: 0, armor: 0, paint: 0, custom: { body: '#9aa5ae', dark: '#5f6870', tail: '#2d4a6a' } };
+const LO = { frame: 0, engine: 0, special: 0, gun: 0, armor: 0, paint: 0, acc: 0, custom: { body: '#9aa5ae', dark: '#5f6870', tail: '#2d4a6a' } };
 const HEX = /^#[0-9a-f]{6}$/i;
 try { const sv = JSON.parse(localStorage.getItem('skylance-loadout') || '{}'); for (const k in LO) if (k !== 'custom' && Number.isInteger(sv[k]) && PARTS[k][sv[k]] && !partLocked(PARTS[k][sv[k]])) LO[k] = sv[k];
   if (sv.custom) for (const c of ['body', 'dark', 'tail']) if (HEX.test(sv.custom[c] || '')) LO.custom[c] = sv.custom[c]; } catch (e) {}
 const saveLoadout = () => { try { localStorage.setItem('skylance-loadout', JSON.stringify(LO)); } catch (e) {} };
 function paintColors() { const p = part('paint'); return p.custom ? { body: parseInt(LO.custom.body.slice(1), 16), dark: parseInt(LO.custom.dark.slice(1), 16), tail: parseInt(LO.custom.tail.slice(1), 16) } : { body: p.body, dark: p.dark, tail: p.tail }; }
-function lookParams() { const c = paintColors(); return { shape: part('frame').shape, body: c.body, dark: c.dark, tail: c.tail, armor: LO.armor, eng: part('engine').id, sp: part('special').id, gunN: part('frame').gunN || 1 }; }
+function lookParams() { const c = paintColors(); return { shape: part('frame').shape, body: c.body, dark: c.dark, tail: c.tail, armor: LO.armor, acc: part('acc').id, eng: part('engine').id, sp: part('special').id, gunN: part('frame').gunN || 1 }; }
 const part = k => PARTS[k][LO[k]];
 function loadWeight() { return part('engine').w + part('special').w + part('gun').w + part('armor').w; }
 const overweight = () => loadWeight() > part('frame').cap;
@@ -3995,6 +4039,7 @@ function onPhase(mt) {
   if (mt.ph === 'end' && mt.mode === 'coop') {
     if (mt.res === 'win' && !mt.hid && mt.df === 'hard' && mt.pl.includes(NET.me)) achUnlock('coophard');
     if (mt.res === 'win' && mt.hid && mt.pl.includes(NET.me)) achUnlock('rift');
+    if (mt.res === 'win' && mt.rush && mt.df !== 'easy' && mt.pl.includes(NET.me)) { achUnlock('rush'); if (mt.df === 'hard') achUnlock('rushHard'); }
     showMsg(mt.res === 'win' ? 'MISSION ACCOMPLISHED' : 'MISSION FAILED', mt.res === 'win' ? AMBER : WARN, 8, true);
     radio('NIGHTJAR', mt.res === 'win' ? `全ウェーブ突破！チームスコア ${mt.sc}。最高の連携だった。` : '時間切れだ…全機、撤退せよ。', 5, true); showMpResult(mpSnapshot(mt, true)); return; }
   if (mt.ph === 'end') { const n = winnerName(mt.win);
@@ -4045,7 +4090,7 @@ function updateMroomUI(force) {
   document.querySelectorAll('#mrDiffRow [data-diff]').forEach(btn => { btn.classList.toggle('on', btn.dataset.diff === df); btn.disabled = !amL; });
   const bs = amL ? NET.boss || 'std' : (mt && mt.bs) || 'std'; $('#mrBossRow').hidden = m !== 'coop';
   document.querySelectorAll('#mrBossRow [data-boss]').forEach(btn => { btn.classList.toggle('on', btn.dataset.boss === bs); btn.disabled = !amL; });
-  $('#mrRule').textContent = (m === 'rush' ? `BOSS RUSH（${DIFF[df].jp}）：5連戦。①ジャッカル部隊 → ②SERAPH と無人機 → ③HYDRA → ④CERBERUS → ⑤「？？？」。ステージごとに体力と弾薬が全回復し、倒れた仲間も復活する。復活 ${RUSH_DF[df].lives < 0 ? '無制限' : RUSH_DF[df].lives + '回'}。全員の残機が尽きるか25分経つと失敗。1人でも遊べる。`
+  $('#mrRule').textContent = (m === 'rush' ? `BOSS RUSH（${DIFF[df].jp}）：5連戦。①ジャッカル部隊 → ②SERAPH と無人機 → ③HYDRA → ④CERBERUS → ⑤「？？？」。ステージごとに体力と弾薬が全回復し、倒れた仲間も復活する。復活 ${RUSH_DF[df].lives < 0 ? '無制限' : RUSH_DF[df].lives + '回'}。全員の残機が尽きるか25分経つと失敗。ノーマル以上でクリアすると機体アクセサリーが解放される。1人でも遊べる。`
     : m === 'coop' ? `協力（${DIFF[df].jp}）：全5ウェーブ。1〜3波はランダム編成、4波目にボスの右腕「${DIFF[df].lt}」、最後にボス「${bossName(finalBoss({ df, bs }))}」。復活 ${DIFF[df].lives < 0 ? '無制限' : DIFF[df].lives + '回'}。全員の残機が尽きるか13分経つと失敗。1人でも遊べる。${df === 'hard' ? 'クリア報酬：特殊エンジン TRIBURST。' : ''}`
     : (m === 'team' ? 'チーム戦：青チームと赤チームに分かれて戦う（味方は撃てない）。' : '個人戦：全員が敵のバトルロイヤル。') + '3ラウンド制で先に2ラウンド取ったら勝ち。撃墜されたらそのラウンドは観戦。') + (amL ? '' : '　ルール選択は★の人ができる。');
   $('#mrRes').parentElement.hidden = !NET.lastRes;
@@ -4069,7 +4114,7 @@ function makeRemote(peer, pr) {
   const col = numv(pr.c) % MAXP, pc = PBODY[col];
   const as = Array.isArray(pr.as) ? pr.as : null, fr = as && PARTS.frame[numv(as[0])], col24 = v => clamp(Math.round(numv(v)), 0, 0xffffff);
   const look = as && as.length >= 8 ? { shape: fr ? fr.shape : 'std', body: col24(as[2]), dark: col24(as[3]), tail: col24(as[4]), armor: clamp(numv(as[5]), 0, 2),
-    eng: (PARTS.engine[numv(as[6])] || PARTS.engine[0]).id, sp: (PARTS.special[numv(as[7])] || PARTS.special[0]).id } : { body: pc[0], dark: 0x3d4247, tail: pc[1] };
+    eng: (PARTS.engine[numv(as[6])] || PARTS.engine[0]).id, sp: (PARTS.special[numv(as[7])] || PARTS.special[0]).id, acc: (PARTS.acc[numv(as[8])] || PARTS.acc[0]).id } : { body: pc[0], dark: 0x3d4247, tail: pc[1] };
   const mesh = makeJet(look); if (fr) mesh.scale.set(fr.sc[0], fr.sc[1], fr.sc[2]); scene.add(mesh);
   const o = { asSig: JSON.stringify(as), kind: 'air', remote: true, peer, label: 'PILOT', color: col, mesh, pos: new V3(), vel: new V3(), dir: new V3(0, 0, -1), quat: new Q4(), netPos: new V3(), netQuat: new Q4(),
     speed: 0, throttle: .5, cp: 0, cr: 0, cy: 0, alive: false, hp: 100, radius: 15, score: 1000, ace: false, kills: 0, deaths: 0, missiles: new Map(), gun: false, gunT: 0, upd: -1, recvAt: 0, trailT: 0, lastDs: undefined, flSeq: undefined, first: true };
@@ -4145,7 +4190,7 @@ function buildPresence() {
   const P = player, r1 = v => Math.round(v * 10) / 10, r3 = v => Math.round(v * 1000) / 1000, r2 = v => Math.round(v * 100) / 100;
   const m = []; for (const ms of missiles) if ((ms.owner === 'player' || NET.mt) && ms.nid && m.length < (remotes.size > 3 ? 10 : 16)) m.push([ms.nid, Math.round(ms.pos.x), Math.round(ms.pos.y), Math.round(ms.pos.z), r3(ms.dir.x), r3(ms.dir.y), r3(ms.dir.z), ms.target === P ? NET.me : ms.target && ms.target.remote ? ms.target.peer : null]);
   return { v: 1, rm: NET.name, n: NET.callsign, c: NET.color, p: [r1(P.pos.x), r1(P.pos.y), r1(P.pos.z)], q: [r3(P.quat.x), r3(P.quat.y), r3(P.quat.z), r3(P.quat.w)],
-    s: Math.round(P.speed), th: r2(P.throttle), cp: r2(P.cp), cr: r2(P.cr), cy: r2(P.cy), hp: Math.round(P.hp / P.maxHp * 100), mh: P.maxHp, as: (c => [LO.frame, LO.paint, c.body, c.dark, c.tail, LO.armor, LO.engine, LO.special])(paintColors()), lz: laser.on ? 1 : 0, al: P.alive ? 1 : 0, k: NET.kills, dt: NET.deaths, ds: NET.deathSeq, kb: NET.killedBy,
+    s: Math.round(P.speed), th: r2(P.throttle), cp: r2(P.cp), cr: r2(P.cr), cy: r2(P.cy), hp: Math.round(P.hp / P.maxHp * 100), mh: P.maxHp, as: (c => [LO.frame, LO.paint, c.body, c.dark, c.tail, LO.armor, LO.engine, LO.special, LO.acc])(paintColors()), lz: laser.on ? 1 : 0, al: P.alive ? 1 : 0, k: NET.kills, dt: NET.deaths, ds: NET.deathSeq, kb: NET.killedBy,
     g: gunFiring ? 1 : 0, m, h: NET.hits.slice(-12), fl: NET.flare, rdy: NET.rdy, out: NET.out ? 1 : 0, mt: NET.mt, en: NET.mt && NET.mt.mode === 'coop' ? coopEnemyList() : null, fk: NET.mt && NET.mt.mode === 'coop' ? NET.flak : null };
 }
 function netUpdate(dt) {
@@ -4646,7 +4691,7 @@ function funnelStep(dt) {
 }
 
 /* ================= hangar (assemble) ================= */
-const CAT_LABEL = { frame: '機体 FRAME', engine: 'エンジン ENGINE', special: '特殊兵装 SP WEAPON', gun: '機銃 GUN', armor: '追加装甲 ARMOR', paint: '塗装 PAINT' };
+const CAT_LABEL = { frame: '機体 FRAME', engine: 'エンジン ENGINE', special: '特殊兵装 SP WEAPON', gun: '機銃 GUN', armor: '追加装甲 ARMOR', paint: '塗装 PAINT', acc: 'アクセサリー ACCESSORY' };
 function openHangar() { HGC.cat = 'frame'; HGC.init = false; state = 'hangar'; $('#title').hidden = true; $('#hangar').hidden = false; $('#hgWarn').textContent = ''; renderHangar(); }
 function closeHangar() { if (NET.inHangar) { leaveRoomHangar(); return; } state = 'title'; $('#hangar').hidden = true; $('#title').hidden = false; updateLoadoutSummary(); menuShow('hangar'); setTimeout(() => $('#hangarBtn').focus(), 50); }
 function renderHangar() {
@@ -6529,6 +6574,8 @@ const ACH_MSG = {
   bossClean: ['NIGHTJAR', 'ボスを被弾なしで撃破…？ 信じられん。お前の腕に見合う、エネルギー効率を高めた新型レーザーを渡そう。'],
   mpwin10: ['WREN', '対戦10勝、おめでとう！ 勝者だけが着られる塗装を用意しといたよ。次の相手を、思いきり震え上がらせてきて！'],
   allclear: ['NIGHTJAR', '本編も追加章も、すべての戦線を制覇したな。…司令部から最後の贈り物だ。伝説の対地攻撃機、「雷の翼」を回す。鈍足だが何があっても落ちない。鉄の雨で、地上の敵をなぎ払ってくれ。'],
+  rush: ['WREN', 'ボスラッシュ全部抜いたの！？ 整備班が大騒ぎだよ。勝利の証として、機体に飾れるアクセサリーを用意したから、格納庫で好きなのをつけてね！'],
+  rushHard: ['GRIFFON', 'ハードで五連戦を踏破、か。…倒した赤い核の欠片を、お前の機体に回しておいた。誇っていい。'],
   extraAll: ['GRIFFON', '追加章まで全部踏破したか。…もう俺から言うことはない。幽霊みたいに消えて、背後に立つ。そんなお前にぴったりの色を持っていけ。']
 };
 const achKind = rw => /^新機体/.test(rw) ? '機体' : /^塗装/.test(rw) ? '塗装' : /^追加装甲/.test(rw) ? '装備' : /^EXTRA/.test(rw) ? '追加章' : '武装';
