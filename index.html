@@ -3917,7 +3917,7 @@ function sanitizeMt(m) {
   const w = m.w && typeof m.w === 'object' ? Object.fromEntries(Object.entries(m.w).slice(0, MAXP + 2).map(([k, v]) => [str(k), clamp(numv(v), 0, 9)])) : {};
   const ks = m.ks && typeof m.ks === 'object' ? Object.fromEntries(Object.entries(m.ks).slice(0, MAXP + 8).map(([k, v]) => [str(k), clamp(numv(v), 0, 9999)])) : {};
   return { s: numv(m.s), ph: m.ph, ks, r: clamp(numv(m.r), 0, 9), rl: clamp(numv(m.rl), -5, 900), pl, tm, w, mode: m.mode === 'team' ? 'team' : m.mode === 'coop' ? 'coop' : 'ffa', win: str(m.win), mid: str(m.mid),
-    wave: clamp(numv(m.wave), 0, 9), sc: clamp(numv(m.sc), 0, 1e7), res: m.res === 'win' ? 'win' : m.res === 'lose' ? 'lose' : '', df: ['easy', 'normal', 'hard'].includes(m.df) ? m.df : 'normal', bs: m.bs === 'gat' ? 'gat' : 'std', hid: m.hid === 1 ? 1 : 0 };
+    wave: clamp(numv(m.wave), 0, 9), sc: clamp(numv(m.sc), 0, 1e7), res: m.res === 'win' ? 'win' : m.res === 'lose' ? 'lose' : '', df: ['easy', 'normal', 'hard'].includes(m.df) ? m.df : 'normal', bs: m.bs === 'gat' ? 'gat' : 'std', hid: m.hid === 1 ? 1 : 0, rush: m.rush === 1 ? 1 : 0 };
 }
 function setupRound(mt, present) {
   mt.pl = present.slice(0, MAXP);
@@ -3929,7 +3929,7 @@ function leaderStep(dt) {
   // the hidden battle needs its own "start" press (rdy 2), so an earlier ordinary ready can never launch it
   const readyOf = id => (id === NET.me ? NET.rdy : (remotes.get(id) || {}).rdy) === (mt.hid ? 2 : 1);
   const go = (ph, rl) => { mt.ph = ph; mt.rl = rl; mt.s++; };
-  if (mt.ph === 'wait') { mt.hid = NET.hidden ? 1 : 0; mt.bs = NET.boss === 'gat' ? 'gat' : 'std'; mt.mode = mt.hid ? 'coop' : NET.mode; if (present.length >= (mt.mode === 'coop' ? 1 : 2) && present.every(readyOf)) { mt.r = 1; mt.w = {}; mt.win = ''; mt.wave = 0; mt.sc = 0; mt.ks = {}; mt.res = ''; mt.df = NET.diff; mt.mid = Math.random().toString(36).slice(2, 8); setupRound(mt, present); go('count', mt.hid ? 5 : 4); } return; }
+  if (mt.ph === 'wait') { mt.hid = NET.hidden ? 1 : 0; mt.rush = !mt.hid && NET.mode === 'rush' ? 1 : 0; mt.bs = NET.boss === 'gat' ? 'gat' : 'std'; mt.mode = mt.hid || mt.rush ? 'coop' : NET.mode; if (present.length >= (mt.mode === 'coop' ? 1 : 2) && present.every(readyOf)) { mt.r = 1; mt.w = {}; mt.win = ''; mt.wave = 0; mt.sc = 0; mt.ks = {}; mt.res = ''; mt.df = NET.diff; mt.mid = Math.random().toString(36).slice(2, 8); setupRound(mt, present); go('count', mt.hid ? 5 : 4); } return; }
   if (mt.mode === 'coop') { coopLeaderStep(mt, dt, go); return; }
   if (mt.ph === 'count') { mt.rl -= dt; if (mt.rl <= 0) go('fight', 240); }
   else if (mt.ph === 'fight') {
@@ -3960,13 +3960,13 @@ function mpSnapshot(mt, final) {
     const team = mt.mode === 'team' && mt.tm ? mt.tm[id] : null, wins = mt.w ? (mt.w[mt.mode === 'team' && mt.tm ? 'T' + mt.tm[id] : id] || 0) : 0;
     return { id, me, name: me ? NET.callsign : o ? o.label : 'PILOT', color: me ? NET.color : o ? o.color : 0, kills: mt.mode === 'coop' ? (mt.ks && mt.ks[id]) || 0 : Math.max(0, k - b[0]), deaths: Math.max(0, d - b[1]), wins, team }; }).filter(Boolean);
   rows.sort((a, b) => b.wins - a.wins || b.kills - a.kills || a.deaths - b.deaths);
-  return { rows, mode: mt.mode, round: mt.r, win: mt.win, res: mt.res, sc: mt.sc, final: !!final, mine: iWon(mt.win) };
+  return { rows, mode: mt.mode, rush: !!mt.rush, round: mt.r, win: mt.win, res: mt.res, sc: mt.sc, final: !!final, mine: iWon(mt.win) };
 }
 function showMpResult(snap) {
   if (!snap) return; NET.lastRes = snap;
   const coop = snap.mode === 'coop', head = coop ? (snap.res === 'win' ? 'MISSION ACCOMPLISHED' : 'MISSION FAILED') : snap.mine ? 'VICTORY' : snap.win ? 'DEFEAT' : snap.final ? 'MATCH OVER' : 'ROUND ' + snap.round;
   $('#mresVerdict').textContent = head; $('#mresVerdict').className = 'verdict' + (coop ? (snap.res === 'win' ? '' : ' fail') : snap.mine ? '' : snap.win ? ' fail' : '');
-  $('#mresSub').textContent = (coop ? `協力 · チームスコア ${snap.sc || 0}` : (snap.mode === 'team' ? 'チーム戦' : '個人戦') + (snap.win ? ' · 勝者 ' + winnerName(snap.win) : '')) + (snap.final ? '' : '（途中経過）');
+  $('#mresSub').textContent = (coop ? `${snap.rush ? 'BOSS RUSH' : '協力'} · チームスコア ${snap.sc || 0}` : (snap.mode === 'team' ? 'チーム戦' : '個人戦') + (snap.win ? ' · 勝者 ' + winnerName(snap.win) : '')) + (snap.final ? '' : '（途中経過）');
   const tb = $('#mresBody'); tb.textContent = '';
   for (const r of snap.rows) { const tr = document.createElement('tr'); if (r.me) tr.className = 'me';
     const cells = [(r.team != null ? (r.team ? '🟥 ' : '🟦 ') : '') + r.name + (r.me ? '（あなた）' : ''), coop ? '—' : '★'.repeat(r.wins) || '·', r.kills, r.deaths];
@@ -3977,7 +3977,7 @@ function hideMpResult() { $('#mres').hidden = true; }
 function onPhase(mt) {
   const me = NET.me, inPl = mt.pl.includes(me), key = mt.mid + ':' + mt.r;
   if (mt.ph !== 'wait') { if (NET.inHangar) leaveRoomHangar(); riftUI(false); }
-  setStorm(mt.hid && mt.ph !== 'wait');
+  setStorm((mt.hid || (mt.rush && mt.wave >= WAVES)) && mt.ph !== 'wait');
   if (mt.ph === 'wait') { if (state !== 'mlobby' && !NET.inHangar) { enterWaitRoom(); radio('NIGHTJAR', '待機室に戻った。次の対戦の準備をしろ。', 3.5); } return; }
   if (mt.ph === 'count' || mt.ph === 'fight') {
     $('#mroom').hidden = true; $('#touch').hidden = !isTouch; if (state === 'mlobby') { state = 'play'; setGuide(opts.guide); }
@@ -4005,7 +4005,7 @@ function onPhase(mt) {
 function matchTick(dt) {
   if (!NET.me) return;
   const amL = leaderId() === NET.me;
-  if (amL) { if (!NET.mt && NET.lastMt) { NET.hidden = !!NET.lastMt.hid; NET.boss = NET.lastMt.bs; } // taking over: keep the room's settings
+  if (amL) { if (!NET.mt && NET.lastMt) { NET.hidden = !!NET.lastMt.hid; NET.boss = NET.lastMt.bs; NET.mode = NET.lastMt.rush ? 'rush' : NET.lastMt.mode; } // taking over: keep the room's settings
     if (!NET.mt) NET.mt = NET.lastMt ? JSON.parse(JSON.stringify(NET.lastMt)) : { s: 1, ph: 'wait', r: 0, rl: 0, pl: [], tm: null, w: {}, mode: NET.mode, win: '', mid: '' }; leaderStep(dt); }
   else NET.mt = null;
   const lead = amL ? null : remotes.get(leaderId());
@@ -4029,7 +4029,7 @@ function updateMroomUI(force) {
   const mt = NET.view, lead = leaderId(), amL = lead === NET.me, list = roster();
   const hid = !!(mt && mt.ph === 'wait' && mt.hid); riftUI(hid && state === 'mlobby'); $('#mrHangar').disabled = hid;
   $('#mrCode').textContent = 'ROOM ' + NET.name.replace(/^sky-/, '').toUpperCase();
-  $('#mrInfo').textContent = `接続: ${NET.via === 'claude' ? 'claude.ai' : NET.via === 'relay' ? 'リレー（' + (NET.broker || '') + '）' : NET.via === 'p2p' ? 'P2P' : 'テスト'}　·　${list.length} / ${MAXP} 人` + (list.length < 2 ? (m0 => m0 === 'coop' ? '　·　1人でも「準備OK」で出撃できる' : '　·　相手を待っています。友達には同じルームコードを入れてもらってね')(leaderId() === NET.me ? NET.mode : (NET.view ? NET.view.mode : 'ffa')) : '');
+  $('#mrInfo').textContent = `接続: ${NET.via === 'claude' ? 'claude.ai' : NET.via === 'relay' ? 'リレー（' + (NET.broker || '') + '）' : NET.via === 'p2p' ? 'P2P' : 'テスト'}　·　${list.length} / ${MAXP} 人` + (list.length < 2 ? (m0 => m0 === 'coop' || m0 === 'rush' ? '　·　1人でも「準備OK」で出撃できる' : '　·　相手を待っています。友達には同じルームコードを入れてもらってね')(leaderId() === NET.me ? NET.mode : (NET.view ? NET.view.mode : 'ffa')) : '');
   const ul = $('#mrList'); ul.textContent = '';
   for (const id of list) {
     const me = id === NET.me, o = remotes.get(id), li = document.createElement('li');
@@ -4039,13 +4039,14 @@ function updateMroomUI(force) {
     const b = document.createElement('span'); b.textContent = rdy ? 'READY' : '待機中'; b.className = rdy ? 'ok' : '';
     li.append(a, b); ul.append(li);
   }
-  const m = amL ? NET.mode : (mt ? mt.mode : 'ffa');
+  const m = amL ? NET.mode : (mt ? (mt.rush ? 'rush' : mt.mode) : 'ffa');
   document.querySelectorAll('#mrModeRow [data-mode]').forEach(btn => { btn.classList.toggle('on', btn.dataset.mode === m); btn.disabled = !amL; });
-  const df = amL ? NET.diff : (mt && mt.df) || 'normal'; $('#mrDiffRow').hidden = m !== 'coop';
+  const df = amL ? NET.diff : (mt && mt.df) || 'normal'; $('#mrDiffRow').hidden = m !== 'coop' && m !== 'rush';
   document.querySelectorAll('#mrDiffRow [data-diff]').forEach(btn => { btn.classList.toggle('on', btn.dataset.diff === df); btn.disabled = !amL; });
   const bs = amL ? NET.boss || 'std' : (mt && mt.bs) || 'std'; $('#mrBossRow').hidden = m !== 'coop';
   document.querySelectorAll('#mrBossRow [data-boss]').forEach(btn => { btn.classList.toggle('on', btn.dataset.boss === bs); btn.disabled = !amL; });
-  $('#mrRule').textContent = (m === 'coop' ? `協力（${DIFF[df].jp}）：全5ウェーブ。1〜3波はランダム編成、4波目にボスの右腕「${DIFF[df].lt}」、最後にボス「${bossName(finalBoss({ df, bs }))}」。復活 ${DIFF[df].lives < 0 ? '無制限' : DIFF[df].lives + '回'}。全員の残機が尽きるか13分経つと失敗。1人でも遊べる。${df === 'hard' ? 'クリア報酬：特殊エンジン TRIBURST。' : ''}`
+  $('#mrRule').textContent = (m === 'rush' ? `BOSS RUSH（${DIFF[df].jp}）：5連戦。①ジャッカル部隊 → ②SERAPH と無人機 → ③HYDRA → ④CERBERUS → ⑤「？？？」。ステージごとに体力と弾薬が全回復し、倒れた仲間も復活する。復活 ${RUSH_DF[df].lives < 0 ? '無制限' : RUSH_DF[df].lives + '回'}。全員の残機が尽きるか25分経つと失敗。1人でも遊べる。`
+    : m === 'coop' ? `協力（${DIFF[df].jp}）：全5ウェーブ。1〜3波はランダム編成、4波目にボスの右腕「${DIFF[df].lt}」、最後にボス「${bossName(finalBoss({ df, bs }))}」。復活 ${DIFF[df].lives < 0 ? '無制限' : DIFF[df].lives + '回'}。全員の残機が尽きるか13分経つと失敗。1人でも遊べる。${df === 'hard' ? 'クリア報酬：特殊エンジン TRIBURST。' : ''}`
     : (m === 'team' ? 'チーム戦：青チームと赤チームに分かれて戦う（味方は撃てない）。' : '個人戦：全員が敵のバトルロイヤル。') + '3ラウンド制で先に2ラウンド取ったら勝ち。撃墜されたらそのラウンドは観戦。') + (amL ? '' : '　ルール選択は★の人ができる。');
   $('#mrRes').parentElement.hidden = !NET.lastRes;
   $('#readyBtn').textContent = NET.rdy ? '準備OK を取り消す' : '準備OK';
@@ -4176,8 +4177,9 @@ function netUpdate(dt) {
 // Both attack with streams and beams. The referee only syncs each attacker's aim state (e.ex); every client draws the
 // shots and checks hits against its own jet, so what you see is what hits you.
 const RIFT_DF = { n: '???', jp: '???', lives: 2, hp: 1, cd: 1, dmg: 60, boss: 'N', lt: '???' };
-const dfOf = m => m && m.hid ? RIFT_DF : DIFF[m && m.df] || DIFF.normal;
-const finalBoss = m => m && m.hid ? 'N' : m && m.bs === 'gat' ? 'G' : dfOf(m).boss;
+// BOSS RUSH reuses the co-op difficulty but: stage 1 is JACKAL's squadron, there are more respawns, and the last boss is the hidden one
+const dfOf = m => m && m.hid ? RIFT_DF : m && m.rush ? RUSH_DF[m.df] || RUSH_DF.normal : DIFF[m && m.df] || DIFF.normal;
+const finalBoss = m => m && (m.hid || m.rush) ? 'N' : m && m.bs === 'gat' ? 'G' : dfOf(m).boss;
 const bossName = code => code === 'N' ? '???' : code === 'X' ? 'SERAPH' : FORT[code].name;
 const RAID = { shots: [], pool: [], beams: new Map(), hurtT: 0 };
 
@@ -4613,6 +4615,8 @@ function roomDom() { // extra waiting-room controls (built here so both HTML bui
   for (const [v, t] of [['std', '最終ボス：標準'], ['gat', '最終ボス：空中要塞 CERBERUS']]) { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn ghost sm'; b.dataset.boss = v; b.textContent = t;
     b.addEventListener('click', () => { if (leaderId() !== NET.me) return; NET.boss = v; updateMroomUI(true); }); bossRow.append(b); }
   $('#mrDiffRow').after(bossRow);
+  const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'btn ghost sm'; rb.dataset.mode = 'rush'; rb.textContent = 'BOSS RUSH（5連戦）';
+  rb.addEventListener('click', () => { if (leaderId() !== NET.me) return; NET.mode = 'rush'; updateMroomUI(true); }); $('#mrModeRow [data-mode="coop"]').after(rb);
   const row = document.createElement('div'); row.className = 'row';
   const h = document.createElement('button'); h.type = 'button'; h.className = 'btn ghost sm'; h.id = 'mrHangar'; h.textContent = '機体を組み替える（アセン）'; h.addEventListener('click', openRoomHangar); row.append(h);
   $('#readyBtn').closest('.row').before(row);
@@ -4708,6 +4712,7 @@ const DIFF = {
   normal: { n: 'NORMAL', jp: 'ノーマル', lives: 3, hp: 1, cd: 1, dmg: 60, boss: 'H', lt: 'RAVEN' },
   hard: { n: 'HARD', jp: 'ハード', lives: 0, hp: 1.35, cd: .7, dmg: 80, boss: 'X', lt: 'VANTA' }
 };
+const RUSH_DF = Object.fromEntries(Object.entries(DIFF).map(([k, d]) => [k, Object.assign({}, d, { lt: 'JACKAL', boss: 'N', lives: { easy: -1, normal: 5, hard: 2 }[k] })]));
 const dfNow = () => dfOf(NET.mt || NET.view);
 const coopMissileDmg = () => dfNow().dmg;
 function coopScale() { const mt = NET.mt || NET.view; return (1 + .35 * Math.max(0, ((mt && mt.pl.length) || 1) - 1)) * dfNow().hp; }
@@ -4878,11 +4883,11 @@ function livesLeftAll() {
   return mt.pl.some(id => id === NET.me ? (player.alive || !NET.out) : (remotes.get(id) && (remotes.get(id).alive || !remotes.get(id).out)));
 }
 function coopLeaderStep(mt, dt, go) {
-  if (mt.ph === 'count') { mt.rl -= dt; if (mt.rl <= 0) { go('fight', 780); NET.waveGap = 2; } return; }
+  if (mt.ph === 'count') { mt.rl -= dt; if (mt.rl <= 0) { go('fight', mt.rush ? 1500 : 780); NET.waveGap = 2; } return; }
   if (mt.ph === 'fight') {
     mt.rl -= dt;
     if (!enemies.some(e => e.alive)) { NET.waveGap = (NET.waveGap == null ? 3 : NET.waveGap) - dt;
-      if (NET.waveGap <= 0) { NET.waveGap = 4; if (mt.wave >= WAVES) { mt.res = 'win'; go('end', 10); } else coopNextWave(mt); } }
+      if (NET.waveGap <= 0) { NET.waveGap = mt.rush ? 8 : 4; if (mt.wave >= WAVES) { mt.res = 'win'; go('end', 10); } else coopNextWave(mt); } }
     if (mt.ph === 'fight' && (mt.rl <= 0 || !livesLeftAll())) { mt.res = 'lose'; go('end', 10); }
     return;
   }
@@ -4893,6 +4898,15 @@ function coopNextWave(mt) {
   if (mt.hid) { mt.wave = WAVES; spawnRift(); return; } // the hidden battle is the boss alone
   mt.wave++;
   const n = Math.max(1, mt.pl.length), extra = Math.round((n - 1) * .8);
+  if (mt.rush) { // BOSS RUSH: 1 JACKAL squadron · 2 SERAPH + drones · 3 HYDRA · 4 CERBERUS · 5 ???
+    const mix = k => { for (let i = 0; i < k; i++) coopEnemy(pick(['F', 'I', 'S'])); };
+    if (mt.wave === 1) { for (let i = 0; i < (n >= 4 ? 2 : 1); i++) coopEnemy('L'); for (let i = 0; i < 2 + (extra >> 1); i++) coopEnemy('A'); mix(2 + extra); }
+    else if (mt.wave === 2) { const e = coopEnemy('X'); e.pos.set(0, 3000, -10000); e.dir.set(0, 0, 1); for (let i = 0; i < Math.min(12, 6 + extra * 2); i++) coopEnemy('I'); }
+    else if (mt.wave === 3) { spawnBoss('H'); mix(3 + extra); }
+    else if (mt.wave === 4) { spawnBoss('G'); mix(3 + extra); }
+    else spawnRift();
+    return;
+  }
   if (mt.wave <= 3) {
     const pool = [[], [['F', 1, 4], ['I', 1, 3]], [['F', 1, 3], ['I', 1, 3], ['S', 1.5, 2], ['M', 2, 2]], [['F', 1, 2], ['I', 1, 3], ['S', 1.5, 3], ['M', 2, 2], ['A', 2.5, 2]]][mt.wave];
     let budget = [0, 4, 5.5, 7.5][mt.wave] + extra * 1.5, count = 0;
@@ -4910,8 +4924,26 @@ function coopNextWave(mt) {
     for (let i = 0; i < (mt.df === 'easy' ? 0 : mt.df === 'hard' ? 3 : 2) + extra; i++) coopEnemy(pick(['F', 'I', 'S']));
   }
 }
+const RUSH_NAME = ['', 'JACKAL SQUADRON', 'SERAPH', 'HYDRA', 'CERBERUS', '???'];
+// between stages everyone is patched up: full health, full ammo, and a fallen pilot comes back
+function rushRestock() {
+  const P = player, D = dfNow();
+  if (D.lives >= 0) { if (NET.out) { NET.out = false; NET.lives = 1; NET.respawnT = 3; } else NET.lives = Math.min(D.lives, NET.lives + 1); }
+  else if (!P.alive) NET.respawnT = Math.min(NET.respawnT, 3);
+  if (P.alive) { P.hp = P.maxHp; P.msl = 64; P.gun = 1600; P.flares = 24; P.sp = ST.sp.ammo; P.pylon = [0, 0, 0, 0]; }
+}
+function onRushStage(w) {
+  const last = w === WAVES;
+  if (w > 1) { rushRestock(); showMsg('STAGE CLEAR', HUDC, 2.2, true); after(1.4, () => showMsg('REARMED · REPAIRED', AMBER, 2.2, true)); sfxTone(523, 1046, .5, .12, 'triangle'); }
+  after(w > 1 ? 3 : .4, () => { showMsg(last ? 'FINAL STAGE' : `STAGE ${w} / ${WAVES}`, last ? WARN : HUDC, 3, true); after(1.2, () => showMsg(RUSH_NAME[w], AMBER, 3, true)); sfxTone(300, 200, 1.2, .2, 'sawtooth'); });
+  if (last) setStorm(true);
+  radio('NIGHTJAR', ['', '最初はジャッカル部隊だ。エースが混じっている、一機ずつ確実に落とせ！', 'SERAPH起動！無人機の群れも一緒だ。無人機を減らしつつ、SERAPHは引きつけて撃て！', '空中空母HYDRA出現！格納庫が盾だ、まず格納庫から叩け！',
+    '空中要塞CERBERUS接近！ガトリングの帯が来たら上下に抜けろ！', '…最後の反応だ。識別不能、「？？？」。赤い球が守りの要だ、全部壊せ！赤い線が見えたら離れろ！'][w], 6, true);
+  if (w === 1) radio('JACKAL', pick(['また会ったな。今日は仲間も連れてきた。', 'ここから先は通さない。']), 3.5);
+}
 function onWave(w) {
   if (!w) return;
+  if (NET.view && NET.view.rush) { onRushStage(w); return; }
   const D = dfNow();
   if (w === WAVES) {
     const boss = finalBoss(NET.view), name = bossName(boss);
@@ -5008,8 +5040,8 @@ function adoptPuppets() {
 }
 function drawCoopHud(c, s, mt, pad, blink, font, cx, cy, P) {
   const D = dfOf(mt);
-  c.fillText(`CO-OP · ${D.n} · ${mt.hid ? 'UNKNOWN TARGET' : `WAVE ${mt.wave || 0}/${WAVES}`} · ROOM ` + NET.name.replace(/^sky-/, '').toUpperCase(), pad, pad); font(12, JP);
-  c.fillText(mt.hid ? '赤い球を全て壊し、「？？？」本体を撃て' : mt.wave === WAVES ? 'ボスを撃墜せよ' : mt.wave === WAVES - 1 ? `エース「${D.lt}」を撃墜せよ` : '敵編隊を全機撃墜せよ', pad, pad + 18 * s);
+  c.fillText(`${mt.rush ? 'BOSS RUSH' : 'CO-OP'} · ${D.n} · ${mt.hid ? 'UNKNOWN TARGET' : `${mt.rush ? 'STAGE' : 'WAVE'} ${mt.wave || 0}/${WAVES}`} · ROOM ` + NET.name.replace(/^sky-/, '').toUpperCase(), pad, pad); font(12, JP);
+  c.fillText(mt.rush ? ['敵を全機撃墜せよ', 'ジャッカル部隊を全機撃墜せよ', 'SERAPH と無人機を撃墜せよ', 'HYDRA を撃墜せよ', 'CERBERUS を撃墜せよ', '赤い球を全て壊し、「？？？」本体を撃て'][clamp(mt.wave || 0, 0, 5)] : mt.hid ? '赤い球を全て壊し、「？？？」本体を撃て' : mt.wave === WAVES ? 'ボスを撃墜せよ' : mt.wave === WAVES - 1 ? `エース「${D.lt}」を撃墜せよ` : '敵編隊を全機撃墜せよ', pad, pad + 18 * s);
   if (mt.ph === 'fight') { font(22); c.fillStyle = mt.rl < 60 && blink ? WARN : HUDC; c.fillText(fmtTime(Math.max(0, mt.rl)), pad, pad + 38 * s); c.fillStyle = HUDC; }
   font(13); c.fillText('TEAM SCORE ' + String(mt.sc || 0).padStart(6, '0') + '   LIVES ' + (D.lives < 0 ? '∞' : NET.lives), pad, pad + 64 * s);
   // wingmen (top-right)
