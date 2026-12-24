@@ -449,7 +449,7 @@ function vnoise(x, y) {
 function fbm(x, y, o) { let s = 0, a = .5, f = 1, n = 0; for (let i = 0; i < o; i++) { s += a * vnoise(x * f, y * f); n += a; a *= .5; f *= 2.03; } return s / n; }
 function ridged(x, y, o) { let s = 0, a = .5, f = 1, n = 0; for (let i = 0; i < o; i++) { let v = 1 - Math.abs(vnoise(x * f, y * f) * 2 - 1); v *= v; s += a * v; n += a; a *= .5; f *= 2.1; } return s / n; }
 
-const T_SIZE = 32000, T_SEG = 256, HALF = T_SIZE / 2, CELL = T_SIZE / T_SEG;
+const T_SIZE = 32000, T_SEG = 480, HALF = T_SIZE / 2, CELL = T_SIZE / T_SEG;
 // map description: land shape, seed, relief, palette and sky. The campaign swaps these per mission.
 const MAPS = {
   home: { shape: 'island', ox: 3.1, oz: -1.7, mount: 1, pal: 'green', sky: 'noon' },
@@ -491,13 +491,36 @@ function rawHeight(x, z) {
   }
   return h * island + (island - 1) * 420 + 110 * island;
 }
-const HG = new Float32Array((T_SEG + 1) * (T_SEG + 1));
+const HG = new Float32Array((T_SEG + 1) * (T_SEG + 1)), WOODS = new Float32Array((T_SEG + 1) * (T_SEG + 1)); // ground heights, woodland density
+const PADS = [], TOWNS = [], TOWN_U = { value: Array.from({ length: 6 }, () => new THREE.Vector4()) }, NIGHT_K = { value: 0 }; // levelled sites, towns
 function groundAt(x, z) {
   const fx = (x + HALF) / CELL, fz = (z + HALF) / CELL;
   if (fx < 0 || fz < 0 || fx >= T_SEG || fz >= T_SEG) return -420;
   const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, i = iz * (T_SEG + 1) + ix;
   const a = HG[i], b = HG[i + 1], c = HG[i + T_SEG + 1], d = HG[i + T_SEG + 2];
   return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+}
+// hydraulic erosion: seeded raindrops run downhill, cutting gullies and valleys and dropping silt on the flats.
+// Fixed seed and plain arithmetic, so every player in a room gets the same land. The coastline is kept where it was.
+function erode(N, drops) {
+  const H = HG, src = H.slice(); let sd = 20741; const rnd = () => { sd = (sd * 16807) % 2147483647; return sd / 2147483647; };
+  const B = []; let bw = 0; for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) { const w = Math.max(0, 2.4 - Math.sqrt(x * x + y * y)); if (w > 0) { B.push([y * N + x, w]); bw += w; } } for (const b of B) b[1] /= bw;
+  for (let n = 0; n < drops; n++) {
+    let x = 3 + rnd() * (N - 7), y = 3 + rnd() * (N - 7), dx = 0, dy = 0, v = 1, w = 1, sed = 0;
+    for (let k = 0; k < 42; k++) {
+      const ix = x | 0, iy = y | 0, fx = x - ix, fy = y - iy, i = iy * N + ix, a = H[i], b = H[i + 1], c = H[i + N], d = H[i + N + 1], h = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+      if (h < 4) break;
+      const gx = ((b - a) * (1 - fy) + (d - c) * fy) / CELL, gy = ((c - a) * (1 - fx) + (d - b) * fx) / CELL;
+      dx = dx * .1 - gx * .9; dy = dy * .1 - gy * .9; const l = Math.sqrt(dx * dx + dy * dy); if (l < 1e-5) break; dx /= l; dy /= l; x += dx; y += dy;
+      if (x < 3 || y < 3 || x >= N - 4 || y >= N - 4) break;
+      const jx = x | 0, jy = y | 0, qx = x - jx, qy = y - jy, j = jy * N + jx, nh = (H[j] * (1 - qx) + H[j + 1] * qx) * (1 - qy) + (H[j + N] * (1 - qx) + H[j + N + 1] * qx) * qy, dh = (nh - h) / CELL;
+      const cap = Math.max(-dh, .012) * v * w * 4;
+      if (sed > cap || dh > 0) { const dep = dh > 0 ? Math.min(dh, sed) : (sed - cap) * .3; sed -= dep; const m = dep * CELL; H[i] += m * (1 - fx) * (1 - fy); H[i + 1] += m * fx * (1 - fy); H[i + N] += m * (1 - fx) * fy; H[i + N + 1] += m * fx * fy; }
+      else { const er = Math.min((cap - sed) * .3, -dh); for (const [o, bwt] of B) H[i + o] -= er * CELL * bwt; sed += er; }
+      v = Math.sqrt(Math.max(0, v * v - dh * 4)); w *= .985;
+    }
+  }
+  for (let i = 0; i < H.length; i++) { const o = src[i]; H[i] = o < 5 ? o : Math.max(4.5, lerp(o, H[i], smooth(5, 60, o) * .9)); }
 }
 const floorAt = (x, z) => Math.max(groundAt(x, z), 0);
 // height of the surface as it is drawn (two triangles per cell). On cliffs it differs from the bilinear groundAt by tens of metres.
@@ -516,6 +539,8 @@ const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: !POST_OK
 const MAX_POINT = (() => { const gl = renderer.getContext(); const r = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE); return r ? r[1] : 256; })();
 renderer.autoClear = true;
 let quality = 'high', blurOn = true;
+const CLOUD_U = { map: { value: null }, lit: { value: new THREE.Color(1, 1, 1) }, dark: { value: new THREE.Color(.6, .66, .74) }, sunDir: { value: null }, fogColor: { value: null }, fogDensity: { value: .000036 } };
+const SEA_LUM = { value: 1 };
 const LOWQ = { value: 0 }; // 1 in FPS mode: shaders skip their expensive layers
 const scene = new THREE.Scene();
 const FOGC = new THREE.Color(0.73, 0.82, 0.89);
@@ -526,26 +551,35 @@ const sunDir = new V3(-0.55, 0.5, -0.45).normalize();
 const sun = new THREE.DirectionalLight(0xfff1dc, 1.6); sun.position.copy(sunDir).multiplyScalar(1000); scene.add(sun); scene.add(sun.target);
 const hemi = new THREE.HemisphereLight(0xb6d0ff, 0x3a4430, 0.2); scene.add(hemi);
 // tight shadow box that follows the player: self-shadowing on the jet plus its shadow on nearby ground
-sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 5000 });
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 5000 });
 sun.shadow.bias = -0.00006; sun.shadow.normalBias = 0.035;
 function followSun(p) { sun.target.position.copy(p); sun.position.copy(p).addScaledVector(sunDir, 2500); }
 const flash = new THREE.PointLight(0xffa860, 0, 3000, 2); scene.add(flash);
 
 const skyMat = new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { sunDir: { value: sunDir }, hor: { value: FOGC }, sunK: { value: 1 }, below: { value: 0 }, zen: { value: new THREE.Color(0.15, 0.34, 0.66) }, sunC: { value: new THREE.Color(1.0, 0.9, 0.72) } },
+  uniforms: { sunDir: { value: sunDir }, hor: { value: FOGC }, sunK: { value: 1 }, below: { value: 0 }, cir: { value: .5 }, night: { value: 0 }, zen: { value: new THREE.Color(0.15, 0.34, 0.66) }, sunC: { value: new THREE.Color(1.0, 0.9, 0.72) } },
   vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-  fragmentShader: `uniform vec3 sunDir; uniform vec3 hor; uniform float sunK; uniform float below; uniform vec3 zen; uniform vec3 sunC; varying vec3 vDir;
+  fragmentShader: `uniform vec3 sunDir; uniform vec3 hor; uniform float sunK; uniform float below; uniform vec3 zen; uniform vec3 sunC; uniform float cir; uniform float night; varying vec3 vDir;
+    float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float n1(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h1(i), h1(i + vec2(1, 0)), f.x), mix(h1(i + vec2(0, 1)), h1(i + vec2(1, 1)), f.x), f.y); }
     void main(){ vec3 d = normalize(vDir); float y = d.y;
       vec3 col = mix(hor, zen, pow(clamp(y,0.0,1.0), 0.5));
       if (y < 0.0) col = mix(hor, vec3(0.1,0.13,0.12), clamp(-y*14.0,0.0,1.0) * below); // below the horizon: dark land/sea, so reflections show a horizon line
       float s = max(dot(d, sunDir), 0.0);
+      col += (sunC - 0.35) * 0.16 * exp(-abs(y) * 9.0) * (0.25 + 0.75 * s) * (1.0 - night); // warm band along the horizon
+      if (y > 0.02 && cir > 0.0) { vec2 p = d.xz / (y + 0.16); p = mat2(0.8, 0.6, -0.6, 0.8) * p; p.y += n1(p * 1.3) * 0.7; vec2 q = p * vec2(0.9, 3.4); // high cirrus, combed out by the wind
+        float c = n1(q) * 0.45 + n1(q * 2.3 + 4.0) * 0.28 + n1(q * vec2(4.0, 6.0)) * 0.17 + n1(q * vec2(7.0, 13.0)) * 0.1; c = smoothstep(0.46, 0.82, c) * smoothstep(0.35, 0.65, n1(p * 0.55 + 9.0)) * smoothstep(0.03, 0.28, y);
+        col = mix(col, mix(hor, vec3(1.0), 0.35) * (0.72 + 0.5 * sunC) * (0.85 + 0.6 * pow(s, 8.0)), c * cir); }
+      if (night > 0.0 && y > 0.0) { vec2 g = vec2(atan(d.z, d.x) * 95.0, asin(clamp(y, 0.0, 1.0)) * 95.0); g.x *= sqrt(max(1.0 - y * y, 0.02)); vec2 i = floor(g), f = fract(g) - 0.5; float h = h1(i); vec2 o = vec2(h1(i + 3.1), h1(i + 7.7)) * 0.6 - 0.3; // stars
+        col += night * smoothstep(0.12, 0.0, length(f - o)) * step(0.86, h) * pow((h - 0.86) / 0.14, 3.0) * smoothstep(0.02, 0.3, y) * mix(vec3(0.75, 0.85, 1.3), vec3(1.3, 1.05, 0.8), h1(i + 1.7)) * 2.2;
+        float mw = exp(-pow(dot(d, normalize(vec3(0.5, 0.35, -0.6))), 2.0) * 26.0) * (0.4 + 0.6 * n1(d.xz * 9.0 + d.y * 7.0)); col += night * mw * vec3(0.05, 0.055, 0.085) * smoothstep(0.02, 0.4, y); }
       col += sunC * (pow(s, 1400.0) * 14.0 * sunK + pow(s, 60.0) * 0.45 * (0.3 + 0.7 * sunK) + pow(s, 6.0) * 0.14);
       gl_FragColor = linearToOutputTexel(vec4(col, 1.0)); }`
 });
 const sky = new THREE.Mesh(new THREE.SphereGeometry(70000, 32, 16), skyMat); sky.renderOrder = -1; scene.add(sky);
 let envSky = null;
-function makeEnv() { try { if (!envSky) { envSky = skyMat.clone(); envSky.uniforms.sunK.value = 0; envSky.uniforms.below.value = 1; } // the sun itself is the directional light; keep it out of reflections
+function makeEnv() { try { if (!envSky) { envSky = skyMat.clone(); envSky.uniforms.sunK.value = 0; envSky.uniforms.below.value = 1; envSky.uniforms.cir.value = 0; } // the sun itself is the directional light; keep it out of reflections
   envSky.uniforms.zen.value.copy(skyMat.uniforms.zen.value); envSky.uniforms.hor.value.copy(FOGC); envSky.uniforms.sunDir.value.copy(sunDir); envSky.uniforms.sunC.value.copy(skyMat.uniforms.sunC.value);
   const envScene = new THREE.Scene(); envScene.add(new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), envSky));
   const pm = new THREE.PMREMGenerator(renderer); const old = scene.environment; scene.environment = pm.fromScene(envScene, 0.02, 1, 2000).texture; pm.dispose(); if (old) old.dispose(); } catch (e) {} }
@@ -563,81 +597,127 @@ function pnoise(x, y, p) { const xi = Math.floor(x), yi = Math.floor(y), xf = x 
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v; }
 function pfbm(x, y, p, o) { let s = 0, a = .5, n = 0; for (let i = 0; i < o; i++) { s += a * pnoise(x, y, p); n += a; a *= .5; x *= 2; y *= 2; p *= 2; } return s / n; }
 
-let terrain, water, minimap, DETAIL;
-const TERRAIN_VS_HEAD = `attribute vec2 sv; attribute float field; varying vec2 vSv; varying float vField; varying vec3 vWp; varying vec3 vWn;`;
+let terrain, water, minimap, DETAIL; CLOUD_U.sunDir.value = sunDir; CLOUD_U.fogColor.value = FOGC;
+const TERRAIN_VS_HEAD = `attribute vec2 sv; attribute vec2 field; varying vec2 vSv; varying vec2 vField; varying vec3 vWp; varying vec3 vWn;`;
+// aerial perspective: haze thins with height and glows toward the sun. Cloud shadows drift over the land.
+const HAZE_FN = `vec3 haze(vec3 c, vec3 wp, float d, float dens, vec3 fogC, vec3 sC, vec3 sD){ float k = mix(1.35, 0.72, clamp((wp.y + cameraPosition.y) / 4200.0, 0.0, 1.0)), f = dens * d * k, g = pow(max(dot(normalize(wp - cameraPosition), sD), 0.0), 7.0); return mix(c, mix(fogC, fogC * 0.55 + sC * 0.6, g * 0.6), 1.0 - exp(-f * f)); }
+float cloudShade(sampler2D t, vec2 p, float tm, float k){ vec2 q = (p + tm * vec2(13.0, 7.0)); float v = texture2D(t, q / 11000.0).g * 0.65 + texture2D(t, q / 3700.0 + 0.3).r * 0.35; return 1.0 - k * smoothstep(0.55, 0.68, v); }
+`;
 function terrainShader(sh) {
-  sh.uniforms.lowQ = LOWQ; sh.uniforms.rockC = TERRAIN_ROCK;
+  sh.uniforms.lowQ = LOWQ; sh.uniforms.rockC = TERRAIN_ROCK; sh.uniforms.towns = TOWN_U; sh.uniforms.bedK = ROCK_BED; sh.uniforms.rockT = ROCKTEX; Object.assign(sh.uniforms, LAND_U);
   sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + TERRAIN_VS_HEAD)
     .replace('#include <begin_vertex>', '#include <begin_vertex>\n vSv = sv; vField = field; vWp = (modelMatrix * vec4(transformed, 1.0)).xyz; vWn = normal;');
-  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float lowQ; uniform vec3 rockC; varying vec2 vSv; varying float vField; varying vec3 vWp; varying vec3 vWn;')
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float lowQ; uniform float bedK; uniform vec3 rockC; varying vec2 vSv; varying vec2 vField; varying vec3 vWp; varying vec3 vWn; uniform vec4 towns[6]; uniform sampler2D rockT; uniform float time; uniform float cloudSh; uniform float snowH; uniform vec3 sunC; uniform vec3 sunDirW;\n' + HAZE_FN)
     .replace('#include <map_fragment>', `
       float tDist = length(vWp - cameraPosition); vec2 P = vWp.xz;
       // triplanar: cliffs take the texture from the side instead of smearing the top-down projection down the wall
-      vec3 fN = normalize(cross(dFdx(vWp), dFdy(vWp))); if (fN.y < 0.0) fN = -fN; fN = normalize(mix(normalize(vWn), fN, 0.55)); // true facet normal: smooth vertex normals hide how steep a cliff is
+      vec3 fN = normalize(cross(dFdx(vWp), dFdy(vWp))); if (fN.y < 0.0) fN = -fN; fN = normalize(mix(normalize(vWn), fN, 0.35)); // true facet normal: smooth vertex normals hide how steep a cliff is
       vec3 tw = pow(abs(fN), vec3(4.0)); tw /= (tw.x + tw.y + tw.z);
       float d2 = 0.5, d3 = 0.5, d4 = 0.5;
       if (lowQ < 0.5) {
         d2 = texture2D(map, P / 420.0).r * tw.y + texture2D(map, vWp.zy / 420.0).r * tw.x + texture2D(map, vWp.xy / 420.0).r * tw.z;
         d3 = texture2D(map, P / 1800.0).r * tw.y + texture2D(map, vWp.zy / 900.0).r * tw.x + texture2D(map, vWp.xy / 900.0).r * tw.z;
         d4 = texture2D(map, P / 6000.0).g; }
-      float slope = 1.0 - fN.y, rockK = smoothstep(0.28, 0.55, slope);
-      float strata = 0.5 + 0.5 * sin(vWp.y / 26.0 + d3 * 6.0); // broad, smooth rock banding
+      float slope = 1.0 - fN.y, rh = 0.5; vec3 rg = vec3(0.0);
+      if (lowQ < 0.5 && slope > 0.06) { // relief at three sizes: buttresses, blocks, rubble
+        vec3 q = vWp + vec3(d3 * 160.0, d4 * 90.0, d3 * -130.0);
+        vec3 a = texture2D(rockT, q.zy / 760.0).rgb, b = texture2D(rockT, q.xz / 760.0).rgb, c = texture2D(rockT, q.xy / 760.0).rgb;
+        rh = dot(tw, vec3(a.b, b.b, c.b)); a -= 0.5; b -= 0.5; c -= 0.5; rg = tw.x * vec3(0.0, a.g, a.r) + tw.y * vec3(b.r, 0.0, b.g) + tw.z * vec3(c.r, c.g, 0.0); rg *= 1.5;
+        float f2 = 1.0 - smoothstep(3500.0, 9000.0, tDist), f3 = 1.0 - smoothstep(500.0, 1800.0, tDist);
+        if (f2 > 0.0) { a = texture2D(rockT, vWp.zy / 171.0).rgb; b = texture2D(rockT, vWp.xz / 171.0).rgb; c = texture2D(rockT, vWp.xy / 171.0).rgb; rh = mix(rh, rh * 0.5 + 0.5 * dot(tw, vec3(a.b, b.b, c.b)), f2); a -= 0.5; b -= 0.5; c -= 0.5; rg += (tw.x * vec3(0.0, a.g, a.r) + tw.y * vec3(b.r, 0.0, b.g) + tw.z * vec3(c.r, c.g, 0.0)) * 1.3 * f2; }
+        if (f3 > 0.0) { a = texture2D(rockT, vWp.zy / 37.0).rgb; b = texture2D(rockT, vWp.xz / 37.0).rgb; c = texture2D(rockT, vWp.xy / 37.0).rgb; rh = mix(rh, rh * 0.65 + 0.35 * dot(tw, vec3(a.b, b.b, c.b)), f3); a -= 0.5; b -= 0.5; c -= 0.5; rg += (tw.x * vec3(0.0, a.g, a.r) + tw.y * vec3(b.r, 0.0, b.g) + tw.z * vec3(c.r, c.g, 0.0)) * 0.9 * f3; } }
+      float rockK = smoothstep(0.2, 0.4, slope + (rh - 0.45) * 0.34); // ragged boundary: rock breaks through the turf where it stands proud
+      float strata = 0.5; // weathered beds: thin uneven layers warped by the noise, plus vertical runoff streaks
+      if (lowQ < 0.5) { float hx = P.x * 0.7 + P.y * 0.7; strata = texture2D(map, vec2(hx / 3400.0, vWp.y / 150.0 + d3 * 0.8)).r * bedK + texture2D(map, vec2(hx / 160.0, vWp.y / 1500.0)).g * (0.8 - bedK) + d2 * 0.2; strata = smoothstep(0.3, 0.7, strata); }
       float k = (0.88 + 0.24 * d2) * (0.84 + 0.32 * d3) * (0.86 + 0.28 * d4);
-      float rockShade = 0.78 + 0.34 * strata + 0.2 * (d2 - 0.5);
+      float rockShade = (0.74 + 0.36 * strata) * mix(0.6, 1.14, smoothstep(0.1, 0.52, rh));
       diffuseColor.rgb *= k;`)
     .replace('#include <color_fragment>', `#include <color_fragment>
-      diffuseColor.rgb = mix(diffuseColor.rgb, rockC * k * rockShade, rockK); // per-pixel rock on steep faces
-      if (vField > 0.01) {
+      vec3 turf = diffuseColor.rgb, rkN = normalize(fN - rg * 0.9); vec3 rkC = rockC * k * rockShade * mix(vec3(1.06, 1.0, 0.92), vec3(0.93, 0.98, 1.05), d4);
+      if (lowQ < 0.5) { rkC = mix(rkC, turf * 0.9, 0.55 * smoothstep(0.74, 0.88, rkN.y) * (1.0 - bedK)); // grass and scree settle on ledges
+        float sn = smoothstep(snowH - 260.0, snowH + 320.0, vWp.y + (rh - 0.5) * 420.0) * smoothstep(0.5, 0.74, rkN.y); rkC = mix(rkC, vec3(0.88, 0.91, 0.95), sn); }
+      diffuseColor.rgb = mix(turf, rkC, rockK);
+      if (vField.x > 0.01) {
         vec2 q = mat2(0.94, 0.34, -0.34, 0.94) * P; vec2 fs = vec2(330.0, 210.0); vec2 cell = floor(q / fs); vec2 f = fract(q / fs);
         float h = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
-        vec3 tint = h < 0.22 ? vec3(1.32, 1.18, 0.6) : h < 0.45 ? vec3(0.78, 1.06, 0.66) : h < 0.62 ? vec3(1.12, 0.92, 0.72) : h < 0.8 ? vec3(0.95, 1.12, 0.8) : vec3(0.7, 0.82, 0.58);
+        vec3 tint = h < 0.22 ? vec3(1.38, 1.14, 0.95) : h < 0.45 ? vec3(0.86, 0.98, 0.82) : h < 0.62 ? vec3(1.2, 0.92, 0.95) : h < 0.8 ? vec3(1.02, 1.06, 0.98) : vec3(0.76, 0.8, 0.74);
         float edge = min(min(f.x, 1.0 - f.x) * fs.x, min(f.y, 1.0 - f.y) * fs.y);
         vec3 fc = diffuseColor.rgb * tint;
         fc *= 1.0 - (1.0 - smoothstep(2.0, 8.0, edge)) * 0.5 * (1.0 - smoothstep(2500.0, 7000.0, tDist));
-        diffuseColor.rgb = mix(diffuseColor.rgb, fc, vField);
-      }`)
+        fc *= 1.0 - 0.1 * smoothstep(0.25, 0.75, abs(fract((h < 0.5 ? q.x : q.y) / 9.0) * 2.0 - 1.0)) * (1.0 - smoothstep(250.0, 900.0, tDist)); // crop rows
+        diffuseColor.rgb = mix(diffuseColor.rgb, fc, vField.x);
+      }
+      if (lowQ < 0.5) { // close-range grain, so the ground does not turn to blur at low level
+        float n1 = 1.0 - smoothstep(250.0, 1600.0, tDist);
+        if (n1 > 0.0) { float g1 = texture2D(map, P / 61.0).r * 0.6 + texture2D(map, P / 13.0).g * 0.4; diffuseColor.rgb *= 1.0 + (g1 - 0.5) * 0.7 * n1 * (1.0 - rockK * 0.5); }
+      }
+      if (vField.y > 0.01) { // woodland: clumped canopy with dark gaps, breaking up at the edges
+        float cn = lowQ > 0.5 ? 0.5 : texture2D(map, mat2(0.81, 0.59, -0.59, 0.81) * P / 97.0).r * 0.42 + texture2D(map, mat2(0.36, -0.93, 0.93, 0.36) * P / 163.0).g * 0.33 + texture2D(map, mat2(0.6, 0.8, -0.8, 0.6) * P / 37.0).r * 0.25;
+        float wd = smoothstep(0.28, 0.5, vField.y + (cn - 0.5) * 0.7);
+        float gap = smoothstep(0.38, 0.6, mix(cn, 0.5 + (d3 - 0.5) * 0.35, smoothstep(700.0, 4000.0, tDist)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * mix(0.5, 0.9, gap), wd * (1.0 - rockK));
+      }
+      for (int i = 0; i < 6; i++) { vec4 T = towns[i]; if (T.z < 1.0) continue; vec2 tp = P - T.xy; float tr = length(tp); if (tr > T.z * 1.5) continue; float th = atan(tp.y, tp.x); tr /= 1.0 + 0.2 * sin(2.0 * th + T.w * 7.0) + 0.13 * sin(5.0 * th + T.w * 13.0); // streets, plots and yards
+        float cs = cos(T.w), sn = sin(T.w); vec2 q = vec2(tp.x * cs + tp.y * sn, -tp.x * sn + tp.y * cs), bs = vec2(118.0, 84.0), f = fract(q / bs) * bs, cl = floor(q / bs);
+        float edge = min(min(f.x, bs.x - f.x), min(f.y, bs.y - f.y)), h = fract(sin(dot(cl, vec2(12.9898, 78.233))) * 43758.5453), in1 = (1.0 - smoothstep(T.z * 0.85, T.z * 1.1, tr + (d2 - 0.5) * 260.0)) * (1.0 - rockK);
+        vec3 plot = mix(diffuseColor.rgb * 0.9, vec3(0.42, 0.41, 0.385), clamp(0.25 + 0.5 * h + 0.35 * (1.0 - tr / T.z), 0.0, 1.0) * 0.75);
+        vec3 road = vec3(0.19, 0.193, 0.2); if (edge < 0.35) road = mix(road, vec3(0.45), 1.0 - smoothstep(200.0, 900.0, tDist));
+        diffuseColor.rgb = mix(diffuseColor.rgb, mix(road, plot, smoothstep(5.0, 6.5 + tDist * 0.0012, edge)), in1); }`)
     .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
       if (lowQ < 0.5) {
         float e2 = texture2D(map, (P + vec2(18.0, 0.0)) / 420.0).r, e3 = texture2D(map, (P + vec2(0.0, 18.0)) / 420.0).r;
         vec2 g = vec2(e2 - d2, e3 - d2) * 0.8 * (1.0 - rockK);
-        vec3 wn = normalize(vWn + vec3(-g.x, 0.0, -g.y) * (1.0 - smoothstep(2000.0, 8000.0, tDist)));
+        vec3 wn = normalize(mix(vWn, fN, rockK * 0.5) - rg * 1.15 * max(rockK, 0.12) + vec3(-g.x, 0.0, -g.y) * (1.0 - smoothstep(2000.0, 8000.0, tDist)));
         normal = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
       }`)
     .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-      reflectedLight.directDiffuse *= vSv.x; reflectedLight.directSpecular *= vSv.x; reflectedLight.indirectDiffuse *= vSv.y;`);
+      float csh = vSv.x * cloudShade(map, vWp.xz, time, cloudSh); reflectedLight.directDiffuse *= csh; reflectedLight.directSpecular *= csh * 0.35; { vec3 id = reflectedLight.indirectDiffuse; float il = dot(id, vec3(0.3, 0.55, 0.15)), db = dot(diffuseColor.rgb, vec3(0.3, 0.55, 0.15)); reflectedLight.indirectDiffuse = mix(id, diffuseColor.rgb * il / max(db, 0.02), 0.5) * vSv.y * (1.0 + 0.9 * (1.0 - csh)); } // skylight and bounce keep shaded slopes readable`)
+    .replace('#include <fog_fragment>', 'gl_FragColor.rgb = haze(gl_FragColor.rgb, vWp, length(vWp - cameraPosition), fogDensity, fogColor, sunC, sunDirW);');
 }
+let LANDSV = null; const ROCKTEX = { value: null }, LAND_U = { time: { value: 0 }, cloudSh: { value: 0 }, snowH: { value: 1650 }, sunC: { value: new THREE.Color(1, .94, .86) }, sunDirW: { value: sunDir } };
+// tiling rock relief: folded ridges, cracks and rubble. Red/green hold the slope, blue the height
+function makeRockTex() {
+  const S = 512, H = new Float32Array(S * S), rg = (x, y, p, o) => { let s = 0, a = .5, n = 0, w = 1; for (let i = 0; i < o; i++) { let v = 1 - Math.abs(pnoise(x, y, p) * 2 - 1); v *= v; s += a * v * w; w = clamp(v * 1.6, .25, 1); n += a; a *= .53; x *= 2; y *= 2; p *= 2; } return s / n; };
+  // fractured blocks: every cell is its own tilted face, so the rock breaks along straight edges
+  const block = (u, v, p) => { const iu = Math.floor(u), iv = Math.floor(v); let d1 = 9, d2 = 9, h = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const cu = ((iu + i) % p + p) % p, cv = ((iv + j) % p + p) % p, r1 = hash(cu + p, cv * 1.7), r2 = hash(cu * 1.3 + 7, cv + p * 2), dx = iu + i + r1 - u, dy = iv + j + r2 - v, d = dx * dx + dy * dy; if (d < d1) { d2 = d1; d1 = d; h = hash(cu + 3.3, cv + 9.1) * .7 + dx * (r1 - .5) * 1.1 + dy * (r2 - .5) * 1.1; } else if (d < d2) d2 = d; } return h - (1 - smooth(0, .12, Math.sqrt(d2) - Math.sqrt(d1))) * .22; };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const u = x / 64, v = y / 64, wx = pfbm(u + 3, v + 1, 8, 2) * .4, wy = pfbm(u + 6, v + 5, 8, 2) * .4; H[y * S + x] = rg(u + wx, v + wy, 8, 5) * .42 + block(u * 1.5 + wx * .8, v * 1.5 + wy * .8, 12) * .3 + block(u * 4 + wx, v * 4 + wy, 32) * .16 + pfbm(u * 4, v * 4, 32, 3) * .24 + .04; }
+  const t = new THREE.CanvasTexture(noiseCanvas(S, (x, y) => { const h = H[y * S + x], dx = H[y * S + (x + 1) % S] - H[y * S + (x + S - 1) % S], dy = H[((y + 1) % S) * S + x] - H[((y + S - 1) % S) * S + x]; return [clamp(dx * 4 + .5, 0, 1) * 255, clamp(dy * 4 + .5, 0, 1) * 255, clamp(h * 1.15, 0, 1) * 255]; }));
+  t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t; }
+const ROCK_BED = { value: .2 }; // how strongly rock shows horizontal beds
 const TERRAIN_ROCK = { value: new THREE.Color(0x766c60) };
 const PALS = {
-  green: { sand: 0xd2bf8e, grass: 0x587a38, forest: 0x2a4524, dry: 0x968d52, rock: 0x766c60, rock2: 0x4e4943, snow: 0xf4f7fb, fields: true },
-  tropic: { sand: 0xeadcae, grass: 0x5c9a3c, forest: 0x2c6228, dry: 0x8fa04e, rock: 0x7a7266, rock2: 0x585048, snow: 0xf4f7fb, snowLine: 2600 },
-  rock: { sand: 0xb8ad8e, grass: 0x6a7448, forest: 0x3b4630, dry: 0x857e60, rock: 0x6c6862, rock2: 0x4a4744, snow: 0xeef2f6, snowLine: 1400 },
-  desert: { sand: 0xd8b07a, grass: 0xc79260, forest: 0xa86a42, dry: 0xd8a86e, rock: 0x9a5a3c, rock2: 0x74402c, snow: 0xd8a86e, snowLine: 9000 },
-  snow: { sand: 0x9aa2a8, grass: 0xe6edf3, forest: 0x7d8790, dry: 0xd4dde5, rock: 0x4c545c, rock2: 0x3c434a, snow: 0xf6f9fc, snowLine: 300 }
+  green: { sand: 0xb5a67e, grass: 0x5d6745, forest: 0x3c4a33, dry: 0x857d50, rock: 0x6f675c, rock2: 0x4c4842, snow: 0xf0f3f7, fields: true, treeLine: 900 },
+  tropic: { sand: 0xd8cba0, grass: 0x667a4e, forest: 0x46603c, dry: 0x8a8d5c, rock: 0x746c60, rock2: 0x544d46, snow: 0xf0f3f7, snowLine: 2600, treeLine: 1000, palm: true },
+  rock: { sand: 0x9c937a, grass: 0x5c6343, forest: 0x3b4532, dry: 0x7a7358, rock: 0x67635d, rock2: 0x474542, snow: 0xeaeef2, snowLine: 1400, treeLine: 600, wood: .8 },
+  desert: { sand: 0xa88a68, grass: 0x97704f, forest: 0x80543a, dry: 0xa3835f, rock: 0x94593f, rock2: 0x6c3f2e, snow: 0xa3835f, snowLine: 9000, treeLine: 0, wood: 0 },
+  snow: { sand: 0x858d93, grass: 0xdbe3ea, forest: 0x828d92, dry: 0xc6d0d8, rock: 0x4c545c, rock2: 0x3c434a, snow: 0xf2f5f8, snowLine: 300, treeLine: 700, frost: true }
 };
 // sky presets: zenith, horizon/fog, sun direction, colours and fill light
 const SKIES = {
-  noon: { zen: [.15, .34, .66], hor: [.73, .82, .89], sun: [-.55, .5, -.45], sunC: [1, .94, .86], sunI: 1.6, hemi: [0xb6d0ff, 0x3a4430, .2], fog: .000036 },
-  morning: { zen: [.2, .42, .72], hor: [.8, .86, .9], sun: [.6, .32, -.5], sunC: [1, .9, .76], sunI: 1.5, hemi: [0xc0d4ff, 0x40483a, .24], fog: .00003 },
-  dawn: { zen: [.16, .24, .46], hor: [.95, .66, .46], sun: [.2, .1, -.95], sunC: [1, .62, .36], sunI: 1.25, hemi: [0x8a90c0, 0x3a3030, .26], fog: .00004 },
+  noon: { zen: [.15, .34, .66], hor: [.73, .82, .89], sun: [-.55, .5, -.45], sunC: [1, .94, .86], sunI: 1.6, hemi: [0xb6d0ff, 0x4a4c40, .34], fog: .000036 },
+  morning: { zen: [.2, .42, .72], hor: [.8, .86, .9], sun: [.6, .32, -.5], sunC: [1, .9, .76], sunI: 1.5, hemi: [0xc0d4ff, 0x4a4c40, .36], fog: .00003 },
+  dawn: { zen: [.16, .24, .46], hor: [.95, .66, .46], sun: [.2, .1, -.95], sunC: [1, .62, .36], sunI: 1.25, hemi: [0x9a9cc4, 0x4a3c38, .5], fog: .00004 },
   overcast: { zen: [.42, .47, .52], hor: [.66, .69, .72], sun: [-.3, .7, -.4], sunC: [.9, .92, .95], sunI: .85, hemi: [0xb8c0c8, 0x40443e, .55], fog: .000055 },
-  dusk: { zen: [.14, .22, .48], hor: [.98, .6, .38], sun: [.85, .12, .3], sunC: [1, .58, .3], sunI: 1.3, hemi: [0x9a8fc0, 0x3a2e28, .26], fog: .00004 },
-  evening: { zen: [.2, .3, .55], hor: [.96, .74, .52], sun: [-.8, .2, .2], sunC: [1, .72, .45], sunI: 1.4, hemi: [0xa8a8d0, 0x3a3428, .25], fog: .000036 },
+  dusk: { zen: [.14, .22, .48], hor: [.98, .6, .38], sun: [.85, .12, .3], sunC: [1, .58, .3], sunI: 1.3, hemi: [0x9a8fc0, 0x54443c, .75], fog: .00004 },
+  evening: { zen: [.2, .3, .55], hor: [.96, .74, .52], sun: [-.8, .2, .2], sunC: [1, .72, .45], sunI: 1.4, hemi: [0xa8a8d0, 0x4c4438, .5], fog: .000036 },
   storm: { zen: [.04, .06, .1], hor: [.16, .19, .25], sun: [.3, .6, .4], sunC: [.55, .65, .85], sunI: .45, hemi: [0x40506a, 0x101418, .45], fog: .00008 },
   cold: { zen: [.22, .4, .68], hor: [.82, .88, .94], sun: [.5, .3, .6], sunC: [1, .96, .92], sunI: 1.5, hemi: [0xc8dcff, 0x8090a0, .3], fog: .00003 },
   rift: { zen: [.028, .006, .016], hor: [.15, .045, .065], sun: [.3, .6, .4], sunC: [.85, .45, .55], sunI: .5, hemi: [0x6a3a52, 0x12080c, .55], fog: .000075 },
-  night: { zen: [.012, .022, .07], hor: [.05, .07, .13], sun: [-.4, .55, -.5], sunC: [.5, .62, .95], sunI: .6, hemi: [0x2a3a66, 0x080a10, .5], fog: .000045 },
-  sunset: { zen: [.1, .14, .36], hor: [1, .52, .3], sun: [0, .06, -1], sunC: [1, .5, .24], sunI: 1.25, hemi: [0x8a7ab0, 0x302020, .28], fog: .000034 }
+  night: { zen: [.012, .022, .07], hor: [.05, .07, .13], sun: [-.4, .55, -.5], sunC: [.5, .62, .95], sunI: 1.05, hemi: [0x3a4f86, 0x10141f, .95], fog: .000045 },
+  sunset: { zen: [.1, .14, .36], hor: [1, .52, .3], sun: [0, .06, -1], sunC: [1, .5, .24], sunI: 1.25, hemi: [0x8a7ab0, 0x443434, .5], fog: .000034 }
 };
 function fogTargets() { const out = [water && water.material.uniforms.fogDensity]; for (const p of [smoke, fire]) if (p) out.push(p.mat.uniforms.fogDensity);
   for (const r of [...(trails.tips || []), ...(trails.con || [])]) if (r && r.mesh) out.push(r.mesh.material.uniforms.fogDensity); return out.filter(Boolean); }
 function applySky(k) {
   const S = SKIES[k] || SKIES.noon;
   skyMat.uniforms.zen.value.setRGB(...S.zen); skyMat.uniforms.sunC.value.setRGB(...S.sunC);
+  skyMat.uniforms.night.value = k === 'night' ? 1 : 0; skyMat.uniforms.cir.value = { overcast: 0, storm: 0, rift: 0, night: .1 }[k] ?? .6; LAND_U.cloudSh.value = { overcast: .15, storm: 0, rift: 0, night: .2 }[k] ?? .5; LAND_U.sunC.value.setRGB(...S.sunC).multiplyScalar(k === 'night' ? .15 : 1); SEA_LUM.value = k === 'night' ? .55 : clamp(S.sunI / 1.4, .3, 1);
   FOGC.setRGB(...S.hor); scene.background.copy(FOGC); scene.fog.color.copy(FOGC); scene.fog.density = S.fog;
   sunDir.set(...S.sun).normalize(); sun.color.setRGB(...S.sunC); sun.intensity = S.sunI;
   hemi.color.set(S.hemi[0]); hemi.groundColor.set(S.hemi[1]); hemi.intensity = S.hemi[2];
   for (const u of fogTargets()) u.value = S.fog;
-  for (const m of new Set(CLOUDS.map(c => c.material))) { const v = m.userData.v || 1; m.color.setRGB(v, v * 1.01, v * 1.03).multiplyScalar(k === 'rift' ? .24 : k === 'storm' ? .32 : k === 'overcast' ? .8 : 1).lerp(FOGC, k === 'storm' || k === 'rift' ? .25 : .22); }
+  { const k1 = k === 'rift' ? .24 : k === 'storm' ? .32 : k === 'overcast' ? .8 : 1, U = CLOUD_U, l = clamp(S.sunI / 1.5, .15, 1) * k1; // sunlit side takes the sun's colour, the shaded base takes the sky's
+    U.lit.value.setRGB(...S.sunC).lerp(new THREE.Color(1, 1, 1), .45).multiplyScalar(k === 'night' ? .16 : .55 + .5 * l); U.dark.value.setRGB(...S.hor).lerp(new THREE.Color().setRGB(...S.zen), .3).multiplyScalar(k === 'night' ? .8 : k === 'storm' || k === 'rift' ? .7 : .84); U.fogDensity.value = S.fog; }
   makeEnv();
 }
 // rebuild terrain, sea and sky for a map; returns quickly when already loaded
@@ -651,10 +731,17 @@ function setMap(id) {
 function buildTerrain() {
   const geo = new THREE.PlaneGeometry(T_SIZE, T_SIZE, T_SEG, T_SEG); geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) { const h = rawHeight(pos.getX(i), pos.getZ(i)); HG[i] = h; pos.setY(i, h); }
+  for (let i = 0; i < pos.count; i++) { const x = pos.getX(i), z = pos.getZ(i); let h = rawHeight(x, z);
+    if (h > 200 && MAP.shape !== 'canyon') h += (ridged(x / 620 + 3.7, z / 620 - 8.1, 3) - .42) * 150 * smooth(200, 900, h); // broken crests and spurs on high ground
+    HG[i] = h; }
+  if (MAP.shape !== 'canyon') { const N = T_SEG + 1, mx = CELL * 1.25; // loose rock slides until no face is steeper than about 51 degrees: needles become proper peaks
+    for (let k = 0; k < 9; k++) for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) { const i = y * N + x, h = HG[i]; if (h < 260) continue; let lo = h, li = -1; for (const o of [1, -1, N, -N]) if (HG[i + o] < lo) { lo = HG[i + o]; li = i + o; } if (li >= 0 && lo > 5 && h - lo > mx) { const m = (h - lo - mx) * .5; HG[i] -= m; HG[li] += m; } }
+    erode(N, 130000); }
+  for (let i = 0; i < pos.count; i++) pos.setY(i, HG[i]);
+  PADS.length = 0; pickTowns();
   geo.computeVertexNormals();
-  const nrm = geo.attributes.normal, cols = new Float32Array(pos.count * 3), sv = new Float32Array(pos.count * 2), field = new Float32Array(pos.count);
-  const P = PALS[MAP.pal] || PALS.green, C = k => new THREE.Color(P[k]); TERRAIN_ROCK.value.set(P.rock);
+  const nrm = geo.attributes.normal, cols = new Float32Array(pos.count * 3), sv = new Float32Array(pos.count * 2), field = new Float32Array(pos.count * 2);
+  const P = PALS[MAP.pal] || PALS.green, C = k => new THREE.Color(P[k]); TERRAIN_ROCK.value.set(P.rock); ROCK_BED.value = MAP.pal === 'desert' ? .55 : .2;
   const cSand = C('sand'), cGrass = C('grass'), cForest = C('forest'), cDry = C('dry'), cRock = C('rock'), cRock2 = C('rock2'), cSnow = C('snow'), cDeep = new THREE.Color(0x2b4650), c = new THREE.Color();
   const sh = Math.hypot(sunDir.x, sunDir.z), sx = sunDir.x / sh, sz = sunDir.z / sh, tanS = sunDir.y / sh;
   for (let i = 0; i < pos.count; i++) {
@@ -663,13 +750,15 @@ function buildTerrain() {
     else {
       c.copy(cGrass).lerp(cForest, smooth(0.42, 0.6, n));
       c.lerp(cDry, smooth(0.62, 0.8, fbm(x / 2500, z / 2500, 2)) * 0.6);
-      c.lerp(cSand, 1 - smooth(6, 30, h));
+      c.lerp(cSand, 1 - smooth(4, 8 + n2 * 9, h));
       c.lerp(n2 > .5 ? cRock : cRock2, Math.max(smooth(800, 1400, h + n * 300), smooth(0.86, 0.66, ny)));
       c.lerp(cSnow, smooth(P.snowLine || 1650, (P.snowLine || 1650) + 300, h + n * 260) * smooth(0.55, 0.8, ny));
     }
     const k = 0.9 + n * 0.2; cols[i * 3] = c.r * k; cols[i * 3 + 1] = c.g * k; cols[i * 3 + 2] = c.b * k;
     // farmland: flat lowland grass outside the forests
-    field[i] = P.fields && h > 14 && h < 420 ? smooth(.965, .99, ny) * (1 - smooth(.36, .46, n)) * smooth(.3, .5, fbm(x / 3000 + 4, z / 3000 + 1, 2)) : 0;
+{ let tw = 0; for (const T of TOWNS) tw = Math.max(tw, 1 - smooth(T.r * .8, T.r * 1.35, Math.hypot(x - T.x, z - T.z)));
+      field[i * 2] = P.fields && h > 14 && h < 420 ? smooth(.965, .99, ny) * (1 - smooth(.36, .46, n)) * smooth(.3, .5, fbm(x / 3000 + 4, z / 3000 + 1, 2)) * (1 - tw) : 0;
+      const wood = h > 14 ? smooth(.36, .5, n) * (1 - smooth(P.treeLine - 150, P.treeLine + 100, h + n * 200)) * smooth(.62, .82, ny) * (P.wood == null ? 1 : P.wood) * (1 - tw) : 0; field[i * 2 + 1] = wood; WOODS[i] = wood; }
     // baked cast shadow (soft, marched toward the sun) + cavity occlusion
     let vis = 1;
     if (h > -30) for (let t = 30; t < 7000; t *= 1.13) { const gh = groundAt(x + sx * t, z + sz * t), ry = h + 2 + t * tanS; vis = Math.min(vis, clamp(.5 + (ry - gh) / (t * .09 + 18), 0, 1)); if (vis <= 0) break; }
@@ -677,13 +766,14 @@ function buildTerrain() {
     avg /= 16; const ao = clamp(1 - Math.max(0, avg - h) / 380, .5, 1) * clamp(1 + Math.max(0, h - avg) / 1500, 1, 1.12);
     sv[i * 2] = vis; sv[i * 2 + 1] = ao;
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3)); geo.setAttribute('sv', new THREE.BufferAttribute(sv, 2)); geo.setAttribute('field', new THREE.BufferAttribute(field, 1));
-  DETAIL = new THREE.CanvasTexture(noiseCanvas(256, (x, y) => { const a = pfbm(x / 32, y / 32, 8, 3), b = pfbm(x / 64 + 7, y / 64 + 3, 4, 3); return [a * 255, b * 255, 128]; }));
+  LANDSV = sv; if (!ROCKTEX.value) ROCKTEX.value = makeRockTex(); LAND_U.snowH.value = P.snowLine || 1650;
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3)); geo.setAttribute('sv', new THREE.BufferAttribute(sv, 2)); geo.setAttribute('field', new THREE.BufferAttribute(field, 2));
+  if (!DETAIL) DETAIL = new THREE.CanvasTexture(noiseCanvas(256, (x, y) => { const a = pfbm(x / 32, y / 32, 8, 3), b = pfbm(x / 64 + 7, y / 64 + 3, 4, 3); return [a * 255, b * 255, 128]; }));
   DETAIL.wrapS = DETAIL.wrapT = THREE.RepeatWrapping; DETAIL.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const tmat = new THREE.MeshStandardMaterial({ vertexColors: true, map: DETAIL, roughness: 0.92, metalness: 0, envMapIntensity: .5 });
   tmat.onBeforeCompile = terrainShader; tmat.extensions = { derivatives: true };
   terrain = new THREE.Mesh(geo, tmat); terrain.receiveShadow = true;
-  scene.add(terrain);
+  scene.add(terrain); SCN.key = '';
 
   const S = 256, hmap = new Float32Array(S * S);
   for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) hmap[y * S + x] = pfbm(x / 32, y / 32, 8, 4);
@@ -700,10 +790,11 @@ function buildTerrain() {
   water = new THREE.Mesh(new THREE.PlaneGeometry(220000, 220000), new THREE.ShaderMaterial({
     uniforms: { nmap: { value: ntex }, fmap: { value: DETAIL }, dmap: { value: dtex }, time: { value: 0 }, sunDir: { value: sunDir }, hor: { value: FOGC },
       fogColor: { value: FOGC }, fogDensity: { value: 0.000036 }, halfT: { value: HALF }, tsize: { value: T_SIZE },
-      skim: { value: new THREE.Vector4() }, wk: { value: WAKE.pts }, wkOn: { value: 0 }, lowQ: LOWQ },
+      skim: { value: new THREE.Vector4() }, wk: { value: WAKE.pts }, wkOn: { value: 0 }, lowQ: LOWQ, zen: skyMat.uniforms.zen, sunC: skyMat.uniforms.sunC, lum: SEA_LUM },
     vertexShader: `varying vec3 vWp; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vWp = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
     fragmentShader: `uniform sampler2D nmap; uniform sampler2D fmap; uniform sampler2D dmap; uniform float time; uniform vec3 sunDir; uniform vec3 hor; uniform vec3 fogColor; uniform float fogDensity; uniform float halfT; uniform float tsize;
-      uniform vec4 skim; uniform vec4 wk[16]; uniform float wkOn; uniform float lowQ;
+      uniform vec4 skim; uniform vec4 wk[16]; uniform float wkOn; uniform float lowQ; uniform vec3 zen; uniform vec3 sunC; uniform float lum;
+      ${HAZE_FN}
       varying vec3 vWp;
       vec2 nrm(vec2 uv){ return texture2D(nmap, uv).xy * 2.0 - 1.0; }
       void main(){
@@ -732,14 +823,14 @@ function buildTerrain() {
         vec3 N = normalize(vec3(s.x * 0.3 * calm, 1.0, s.y * 0.3 * calm));
         float nv = max(dot(N, V), 0.0), fres = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
         vec3 R = reflect(-V, N); R.y = abs(R.y) + 0.015; R = normalize(R);
-        vec3 refl = mix(hor * 1.02, vec3(0.13, 0.31, 0.63), pow(R.y, 0.5));
+        vec3 refl = mix(hor * 1.02, zen * 0.94, pow(R.y, 0.5));
         float sd = max(dot(R, sunDir), 0.0);
-        vec3 spec = vec3(1.0, 0.9, 0.74) * (pow(sd, 2200.0) * 70.0 + pow(sd, 260.0) * 3.2 + pow(sd, 28.0) * 0.16);
+        vec3 spec = sunC * vec3(1.0, 0.96, 0.9) * mix(0.25, 1.0, lum) * (pow(sd, 2200.0) * 70.0 + pow(sd, 260.0) * 3.2 + pow(sd, 28.0) * 0.16);
         vec3 deep = vec3(0.016, 0.075, 0.11), mid = vec3(0.02, 0.15, 0.19), shal = vec3(0.06, 0.4, 0.4), sand = vec3(0.5, 0.52, 0.38);
         vec3 body = mix(shal, mid, smoothstep(0.0, 0.16, depth)); body = mix(body, deep, smoothstep(0.14, 0.65, depth)); body = mix(sand, body, smoothstep(0.0, 0.03, depth));
         float crest = clamp(dot(s, normalize(sunDir.xz)) * 0.6 + 0.35, 0.0, 1.0);
         body += vec3(0.0, 0.07, 0.065) * crest * f2;
-        body *= 0.5 + 0.7 * sunDir.y;
+        body *= (0.5 + 0.7 * sunDir.y) * lum;
         vec3 col = mix(body, refl, fres) + spec * mix(0.3, 1.0, smoothstep(0.0, 0.05, depth));
         float fz = 0.5, fz2 = 0.5; if (lowQ < 0.5) { fz = texture2D(fmap, P / 38.0 + time * vec2(.006, -.004)).r; fz2 = texture2D(fmap, P / 9.0 - time * vec2(.01, .013)).g; }
         float shore = 1.0 - smoothstep(0.0, 0.05, depth);
@@ -748,8 +839,8 @@ function buildTerrain() {
         foam += shore * smoothstep(0.012, 0.0, depth) * 0.8;
         float wc = smoothstep(0.7, 0.84, fz * 0.55 + length(s) * 0.32 + fz2 * 0.15) * f2 * smoothstep(0.15, 0.35, depth) * 0.75;
         float wf = wake * smoothstep(0.25, 0.7, fz * 0.6 + fz2 * 0.4 + wake * 0.35) + ring * smoothstep(0.3, 0.8, fz2 + ring * 0.4) * 0.8;
-        col = mix(col, vec3(0.93, 0.96, 1.0) * (0.55 + 0.6 * sunDir.y), clamp(foam + wc + wf, 0.0, 1.0));
-        float fd = fogDensity * dist; col = mix(col, fogColor, 1.0 - exp(-fd * fd));
+        col = mix(col, vec3(0.93, 0.96, 1.0) * (0.55 + 0.6 * sunDir.y) * mix(0.3, 1.0, lum), clamp(foam + wc + wf, 0.0, 1.0));
+        col = haze(col, vWp, dist, fogDensity, fogColor, sunC, sunDir);
         gl_FragColor = vec4(col, 1.0); }`
   }));
   water.rotation.x = -Math.PI / 2; scene.add(water);
@@ -767,26 +858,114 @@ function buildTerrain() {
   g.putImageData(img, 0, 0);
 }
 
-const CLOUDS = [];
+// cumulus: ~1700 lit puffs in one instanced draw call, flat bases and piled tops, sorted far-to-near as the camera moves
+let CLOUD = null;
 function buildClouds() {
-  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
-  for (let i = 0; i < 26; i++) { const r = rand(14, 30), lim = 60 - r, x = 64 + rand(-lim, lim), y = 64 + rand(-lim * .6, lim * .6);
-    const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(255,255,255,0.42)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); }
-  const tex = new THREE.CanvasTexture(c);
-  const mats = [0.97, 0.92, 0.8].map(v => { const m = new THREE.SpriteMaterial({ map: tex, color: new THREE.Color(v, v * 1.01, v * 1.03), transparent: true, depthWrite: false, opacity: 0.78, fog: true });
-    // fade out sprites close to the camera: huge billboards clipping the near plane / swapping draw order is what shows up as flickering noise
-    m.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <alphatest_fragment>', '#include <alphatest_fragment>\n#ifdef USE_FOG\n diffuseColor.a *= smoothstep(500.0, 2200.0, fogDepth);\n#endif'); };
-    m.userData.v = v; return m; });
-  tex.generateMipmaps = true; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.anisotropy = 4;
-  const count = quality === 'low' ? 40 : 75;
+  const S = 256, tex = new THREE.CanvasTexture(noiseCanvas(S, (x, y) => { const u = x / S * 2 - 1, v = y / S * 2 - 1, r = Math.hypot(u, v), n = pfbm(x / 32, y / 32, 8, 5), m = pfbm(x / 64 + 5, y / 64 + 9, 4, 4);
+    return [clamp((1 - r) * 1.75 + (n - .5) * 1.9 - .22, 0, 1) * smooth(1, .72, r) * 255, n * 255, m * 255]; }));
+  const list = [], count = 78;
   for (let k = 0; k < count; k++) {
-    const cx = rand(-24000, 24000), cz = rand(-24000, 24000), cy = rand(2000, 3600), n = 6 + (Math.random() * 9 | 0);
-    for (let i = 0; i < n; i++) {
-      const lowPart = i < n * 0.35; const s = new THREE.Sprite(mats[lowPart ? 2 : (Math.random() < .5 ? 0 : 1)]);
-      s.position.set(cx + rand(-700, 700), cy + (lowPart ? rand(-160, -40) : rand(-60, 220)), cz + rand(-700, 700));
-      const sc = rand(800, 1700); s.scale.set(sc, sc * .62, 1); scene.add(s); CLOUDS.push(s);
-    }
+    const cx = rand(-25000, 25000), cz = rand(-25000, 25000), cy = rand(1900, 3500), big = Math.random() < .3 ? rand(1.3, 2) : rand(.6, 1.15), a = rand(0, 3.14), n = 12 + (Math.random() * 14 * big | 0);
+    for (let i = 0; i < n; i++) { const t = Math.pow(Math.random(), .8), an = rand(0, 6.283), lx = Math.cos(an) * t * 1000 * big, lz = Math.sin(an) * t * 560 * big, top = (1 - t * t) * 620 * big, up = Math.random(), sz = (1 - t * .5) * rand(430, 820) * Math.sqrt(big);
+      list.push([cx + lx * Math.cos(a) - lz * Math.sin(a), cy + up * top + sz * .18, cz + lx * Math.sin(a) + lz * Math.cos(a), sz, clamp(up * top / 520 + .12, 0, 1), rand(0, 6.283)]); }
   }
+  const g = new THREE.InstancedBufferGeometry(), q = new THREE.PlaneGeometry(2, 2); g.setIndex(q.index); g.setAttribute('position', q.attributes.position); g.setAttribute('uv', q.attributes.uv);
+  const A = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 4), 4), B = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 2), 2); g.setAttribute('ia', A); g.setAttribute('ib', B);
+  CLOUD_U.map.value = tex; const m = new THREE.ShaderMaterial({ uniforms: CLOUD_U, transparent: true, depthWrite: false,
+    vertexShader: `attribute vec4 ia; attribute vec2 ib; varying vec2 vU; varying vec2 vC; varying float vH; varying float vD; varying vec3 vR; varying vec3 vUp;
+      void main(){ vec4 c = viewMatrix * vec4(ia.xyz, 1.0); vec2 p = position.xy; vC = p; float s = sin(ib.y), k = cos(ib.y); vU = vec2(p.x * k - p.y * s, p.x * s + p.y * k) * 0.5 + 0.5; vH = ib.x;
+        c.xy += p * ia.w * vec2(1.0, 0.8); vD = length(c.xyz); vR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); vUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]); gl_Position = projectionMatrix * c; }`,
+    fragmentShader: `uniform sampler2D map; uniform vec3 lit; uniform vec3 dark; uniform vec3 sunDir; uniform vec3 fogColor; uniform float fogDensity; varying vec2 vU; varying vec2 vC; varying float vH; varying float vD; varying vec3 vR; varying vec3 vUp;
+      void main(){ vec4 t = texture2D(map, vU); float a = t.r * 0.85 * smoothstep(350.0, 1700.0, vD); if (a < 0.01) discard;
+        vec3 n = normalize(vR * vC.x + vUp * vC.y + cross(vR, vUp) * 0.55); // each puff is shaded like a rough ball
+        float l = clamp(dot(n, sunDir) * 0.42 + 0.3 + vH * 0.42 + (t.g - 0.5) * 0.55, 0.0, 1.0); vec3 col = mix(dark, lit, l);
+        float f = fogDensity * vD * 0.8; col = mix(col, fogColor, 1.0 - exp(-f * f)); gl_FragColor = vec4(col, a); }` });
+  CLOUD = new THREE.Mesh(g, m); CLOUD.frustumCulled = false; CLOUD.renderOrder = 1; CLOUD.userData = { list, A, B, at: new V3(1e9, 0, 0), sparse: quality === 'low' }; scene.add(CLOUD);
+}
+function sortClouds() {
+  const c = CLOUD; if (!c) return; const u = c.userData, p = camera.position; if (u.at.distanceToSquared(p) < 250 * 250) return; u.at.copy(p);
+  const L = u.list; for (const e of L) e[6] = (e[0] - p.x) ** 2 + (e[1] - p.y) ** 2 + (e[2] - p.z) ** 2; L.sort((a, b) => b[6] - a[6]);
+  L.forEach((e, i) => { u.A.array.set([e[0], e[1], e[2], e[3]], i * 4); u.B.array[i * 2] = e[4]; u.B.array[i * 2 + 1] = e[5]; }); u.A.needsUpdate = u.B.needsUpdate = true;
+}
+/* ---- scenery: towns on the flat lowland, and real trees around the camera at low level ---- */
+const SCN = { key: '', bld: null, t: 0 };
+function pickTowns() { // deterministic: the same land always gets the same towns
+  TOWNS.length = 0; const P = PALS[MAP.pal] || PALS.green; let sd = 9176; const rnd = () => { sd = (sd * 16807) % 2147483647; return sd / 2147483647; };
+  if (MAP.pal !== 'desert') for (let k = 0; k < 2600 && TOWNS.length < 6; k++) { const x = (rnd() * 2 - 1) * 12500, z = (rnd() * 2 - 1) * 12500, h = groundAt(x, z), r = 420 + rnd() * (P.fields ? 620 : 260); if (h < 9 || h > 260) continue;
+    let lo = 1e9, hi = -1e9; for (let a = 0; a < 8; a++) for (const q of [.5, 1]) { const g = groundAt(x + Math.cos(a * .785) * r * q, z + Math.sin(a * .785) * r * q); lo = Math.min(lo, g); hi = Math.max(hi, g); }
+    if (lo < 5 || hi - lo > r * .12 + k * .012 || TOWNS.some(T => Math.hypot(T.x - x, T.z - z) < 4200)) continue; TOWNS.push({ x, z, r, a: rnd() * 1.57 }); }
+  TOWN_U.value.forEach((v, i) => { const T = TOWNS[i]; T ? v.set(T.x, T.z, T.r, T.a) : v.set(0, 0, 0, 0); });
+}
+function sceneryBlocked(x, z, m) { for (const p of PADS) { const dx = x - p.x, dz = z - p.z, c = Math.cos(p.ang), s = Math.sin(p.ang), lx = dx * c - dz * s, lz = dx * s + dz * c; if (lx > p.x0 - m && lx < p.x1 + m && lz > p.z0 - m && lz < p.z1 + m) return true; }
+  for (const g of grounds) if (Math.abs(g.pos.x - x) < 130 + m && Math.abs(g.pos.z - z) < 130 + m) return true; return false; }
+const facadeMat = new THREE.MeshStandardMaterial({ roughness: .8, metalness: .05, envMapIntensity: 1 });
+facadeMat.onBeforeCompile = sh => { sh.uniforms.nightK = NIGHT_K;
+  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLp; varying vec3 vLn; varying float vSd;').replace('#include <begin_vertex>', `#include <begin_vertex>
+    { vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)); vLp = position * sc; vLn = normal; vSd = fract(instanceMatrix[3].x * 0.137 + instanceMatrix[3].z * 0.071); }`);
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float nightK; varying vec3 vLp; varying vec3 vLn; varying float vSd; float winK = 0.0; float winLit = 0.0;').replace('#include <color_fragment>', `#include <color_fragment>
+    if (abs(vLn.y) < 0.5) { vec2 q = vec2(abs(vLn.x) > 0.5 ? vLp.z : vLp.x, vLp.y) / vec2(3.4, 3.3); vec2 f = fract(q), c = floor(q); float px = fwidth(q.x) + fwidth(q.y);
+      float w = step(0.2, f.x) * step(f.x, 0.8) * step(0.28, f.y) * step(f.y, 0.78); winK = mix(w, 0.3, smoothstep(0.35, 1.1, px)); float h = fract(sin(dot(c + vSd * 91.0, vec2(12.9898, 78.233))) * 43758.5453);
+      winLit = winK * mix(step(0.62, h), 0.38, smoothstep(0.35, 1.1, px)) * nightK; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.13, 0.16, 0.19), winK * 0.75); }
+    else diffuseColor.rgb *= 0.62;`).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += vec3(1.5, 1.05, 0.55) * winLit;'); };
+facadeMat.extensions = { derivatives: true };
+function buildTowns() {
+  if (SCN.bld) { scene.remove(SCN.bld); SCN.bld.dispose(); SCN.bld = null; } NIGHT_K.value = MAP.sky === 'night' ? 1.3 : ['dawn', 'dusk', 'evening', 'sunset', 'storm'].includes(MAP.sky) ? .45 : 0;
+  const M = [], C = [], m = new THREE.Matrix4(), q = new Q4(), p = new V3(), sc = new V3(), cols = [0xb9b2a4, 0xa7a49c, 0xc7c0b0, 0x8f9296, 0xb0a08c, 0x9c8270, 0xd0cdc4];
+  for (const T of TOWNS) { const c = Math.cos(T.a), s = Math.sin(T.a), n = Math.ceil(T.r * 1.3 / 84); q.setFromAxisAngle(UP, -T.a);
+    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) for (let a = 0; a < 4; a++) for (let b = 0; b < 2; b++) {
+      const h1 = hash(i * 8 + a + T.x, j * 4 + b + T.z), h2 = hash(i * 8 + a + 71 + T.z, j * 4 + b + T.x), lx = i * 118 + 21 + a * 25.5, lz = j * 84 + 23 + b * 38, x = T.x + lx * c - lz * s, z = T.z + lx * s + lz * c, th = Math.atan2(z - T.z, x - T.x), d = Math.hypot(lx, lz) / T.r / (1 + .2 * Math.sin(2 * th + T.a * 7) + .13 * Math.sin(5 * th + T.a * 13));
+      if (d > 1.02 || h1 > .92 - d * .45 || M.length > 2600 || sceneryBlocked(x, z, 40)) continue;
+      const core = Math.max(0, 1 - d * 1.7), ht = core > .1 && h2 > .45 ? 12 + core * 34 * h2 : 5 + h2 * 6, w = core > .1 ? 15 + h1 * 8 : 9 + h1 * 9, dp = core > .1 ? 16 + h2 * 12 : 9 + h2 * 10, g = Math.min(meshAt(x - w / 2, z - dp / 2), meshAt(x + w / 2, z - dp / 2), meshAt(x - w / 2, z + dp / 2), meshAt(x + w / 2, z + dp / 2)); if (g < 3) continue;
+      p.set(x, g - 1 + ht / 2, z); sc.set(w, ht + 2, dp); M.push(m.compose(p, q, sc).clone()); C.push(new THREE.Color(cols[(h2 * 37 | 0) % 7]).multiplyScalar(.68 + h1 * .3)); } }
+  if (!M.length) return; const g = new THREE.BoxGeometry(1, 1, 1), I = new THREE.InstancedMesh(g, facadeMat, M.length); M.forEach((x, i) => { I.setMatrixAt(i, x); I.setColorAt(i, C[i]); }); I.frustumCulled = false; I.receiveShadow = true; SCN.bld = I; scene.add(I);
+}
+// forests: chunks of up to 1024 trees around the camera, ~100 chunks in a fixed pool. Near chunks use the detailed crown, far ones a light one
+const TREE_R = 2750, CHUNK = 480, TREE_N = 32, FOREST = { pool: [], live: new Map(), geo: null, mat: null };
+function treeGeo(P, far) { const list = [], add = (g, k) => { const n = g.attributes.position.count, c = new Float32Array(n * 3); for (let i = 0; i < n; i++) { const v = k * (.62 + .5 * clamp(g.attributes.position.getY(i), 0, 1)); c[i * 3] = v; c[i * 3 + 1] = v; c[i * 3 + 2] = v; } g.setAttribute('color', new THREE.BufferAttribute(c, 3)); list.push(g); };
+  if (P.palm || P.fields) { const b = (r, x, y, z, k, d) => { const g = new THREE.IcosahedronGeometry(r, d); const A = g.attributes.position, N = g.attributes.normal, c = new V3(); for (let i = 0; i < A.count; i++) { const f = .84 + hash(Math.round(A.getX(i) * 90) + 3, Math.round(A.getY(i) * 70) + Math.round(A.getZ(i) * 53)) * .32; c.set(A.getX(i), A.getY(i), A.getZ(i)).normalize(); N.setXYZ(i, c.x, c.y, c.z); A.setXYZ(i, A.getX(i) * f + x, A.getY(i) * f * .85 + y, A.getZ(i) * f + z); } add(g, k); };
+    if (far) b(.42, 0, .56, 0, .95, 0); else { b(.31, 0, .68, 0, 1, 1); b(.26, .24, .52, .1, .9, 0); b(.25, -.2, .54, -.16, .88, 0); b(.22, .04, .5, -.26, .84, 0); b(.21, -.1, .46, .24, .82, 0); } }
+  else if (far) add(new THREE.ConeGeometry(.23, .92, 5, 1, true).translate(0, .54, 0), .9);
+  else { add(new THREE.ConeGeometry(.25, .42, 8, 1, true).translate(0, .32, 0), .82); add(new THREE.ConeGeometry(.2, .38, 8, 1, true).translate(0, .5, 0), .92); add(new THREE.ConeGeometry(.15, .34, 7, 1, true).translate(0, .68, 0), 1); add(new THREE.ConeGeometry(.09, .28, 6, 1, true).translate(0, .87, 0), 1.1); }
+  if (!far) add(new THREE.CylinderGeometry(.025, .035, .5, 5, 1, true).translate(0, .2, 0), .4);
+  let n = 0; for (let i = 0; i < list.length; i++) { if (list[i].index) list[i] = list[i].toNonIndexed(); n += list[i].attributes.position.count; } const out = {}; for (const k of ['position', 'normal', 'color']) { const a = new Float32Array(n * 3); let o = 0; for (const g of list) { a.set(g.attributes[k].array, o); o += g.attributes[k].array.length; } out[k] = new THREE.BufferAttribute(a, 3); } return out; }
+function forestMat() { const m = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1, metalness: 0, envMapIntensity: .6 });
+  m.onBeforeCompile = sh => { Object.assign(sh.uniforms, LAND_U); sh.uniforms.det = { value: DETAIL };
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 ti; attribute vec2 tj; varying vec3 vLf; varying vec3 vWp; varying float vSh; uniform sampler2D det; uniform float time; uniform float cloudSh;\n' + HAZE_FN)
+      .replace('#include <beginnormal_vertex>', 'float tc = cos(tj.x), ts = sin(tj.x); vec3 objectNormal = vec3(normal.x * tc + normal.z * ts, normal.y, -normal.x * ts + normal.z * tc);')
+      .replace('#include <begin_vertex>', `float td = distance(ti.xyz, cameraPosition), tk = ti.w * (1.0 - smoothstep(2250.0, 2700.0, td)); vec3 transformed = vec3(position.x * tc + position.z * ts, position.y * (0.85 + 0.4 * fract(tj.x * 7.3)), -position.x * ts + position.z * tc) * tk + ti.xyz;
+        vLf = position * 13.0 + ti.xyz; vWp = transformed; vSh = tj.y * cloudShade(det, ti.xz, time, cloudSh);`);
+    // foliage: leaf clumps from 3-D noise, with the silhouette eaten away so crowns are ragged instead of smooth balls
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+      varying vec3 vLf; varying vec3 vWp; varying float vSh; uniform vec3 sunC; uniform vec3 sunDirW; ${HAZE_FN} float lh(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+      float ln(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(mix(lh(i), lh(i + vec3(1,0,0)), f.x), mix(lh(i + vec3(0,1,0)), lh(i + vec3(1,1,0)), f.x), f.y), mix(mix(lh(i + vec3(0,0,1)), lh(i + vec3(1,0,1)), f.x), mix(lh(i + vec3(0,1,1)), lh(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      { float dd = length(vViewPosition), nr = 1.0 - smoothstep(500.0, 1100.0, dd); if (nr > 0.0) { float a = ln(vLf), b = ln(vLf * 2.7 + 5.0), lf = a * 0.55 + b * 0.45, rim = abs(dot(normalize(vNormal), normalize(vViewPosition))); if (dd < 700.0 && rim < 0.62 && lf > 0.3 + rim * 0.62) discard;
+        diffuseColor.rgb *= mix(0.72, 0.35 + 1.25 * lf * lf + 0.15 * a, nr); normal = normalize(normal + (vec3(a, b, lf) - 0.5) * 1.1 * nr); } else diffuseColor.rgb *= 0.72; }`)
+      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.directDiffuse *= vSh; reflectedLight.directSpecular *= 0.0; reflectedLight.indirectDiffuse *= 2.2 - 0.9 * vSh;')
+      .replace('#include <fog_fragment>', 'gl_FragColor.rgb = haze(gl_FragColor.rgb, vWp, length(vWp - cameraPosition), fogDensity, fogColor, sunC, sunDirW);'); };
+  return m; }
+function forestReset() { for (const c of FOREST.live.values()) { c.mesh.visible = false; FOREST.pool.push(c); } FOREST.live.clear(); }
+function forestPalette(P) { forestReset(); const F = FOREST; if (!F.mat) F.mat = forestMat(); F.mat.color.set(P.frost ? 0x3c4a46 : P.forest).multiplyScalar(P.frost ? 1 : 1.35); const near = treeGeo(P, false), far = treeGeo(P, true);
+  for (const c of F.pool) { for (const [g, a] of [[c.near, near], [c.far, far]]) for (const k in a) g.setAttribute(k, a[k]); } F.geo = { near, far }; }
+function forestChunk() { const c = { A: new THREE.InstancedBufferAttribute(new Float32Array(TREE_N * TREE_N * 4), 4), B: new THREE.InstancedBufferAttribute(new Float32Array(TREE_N * TREE_N * 2), 2), near: new THREE.InstancedBufferGeometry(), far: new THREE.InstancedBufferGeometry(), sphere: new THREE.Sphere() };
+  for (const [g, a] of [[c.near, FOREST.geo.near], [c.far, FOREST.geo.far]]) { for (const k in a) g.setAttribute(k, a[k]); g.setAttribute('ti', c.A); g.setAttribute('tj', c.B); g.boundingSphere = c.sphere; } c.mesh = new THREE.Mesh(c.far, FOREST.mat); scene.add(c.mesh); return c; }
+function plantChunk(c, cx, cz) {
+  const P = PALS[MAP.pal] || PALS.green, N = T_SEG + 1, G = CHUNK / TREE_N, a = c.A.array, b = c.B.array; let n = 0, lo = 1e9, hi = -1e9;
+  for (let i = 0; i < TREE_N; i++) for (let j = 0; j < TREE_N; j++) { const u = cx * TREE_N + i, v = cz * TREE_N + j, h = hash(u * 1.7 + 11, v * 2.3 - 5), h2 = hash(u * 3.1 - 9, v * 1.3 + 4), keep = hash(u + .5, v * 7.7), x = (u + h) * G, z = (v + h2) * G;
+    const gx = Math.round((x + (h2 - .5) * 70 + HALF) / CELL), gz = Math.round((z + (h - .5) * 70 + HALF) / CELL); if (gx < 0 || gz < 0 || gx >= N || gz >= N) continue; const q = gz * N + gx, w = WOODS[q]; if (keep > w * 1.15 + (w > .02 ? .1 : .03)) continue; // solid woods, ragged edges, scattered lone trees
+    const y = meshAt(x, z); if (y < 7 || y > P.treeLine + 200 || sceneryBlocked(x, z, 10)) continue; if (w < .02 && (TOWNS.some(T => Math.hypot(T.x - x, T.z - z) < T.r) || Math.abs(meshAt(x + 12, z) - y) + Math.abs(meshAt(x, z + 12) - y) > 14)) continue;
+    a[n * 4] = x; a[n * 4 + 1] = y - 1; a[n * 4 + 2] = z; a[n * 4 + 3] = 12 + h2 * 9 + (keep < .1 ? 4 : 0); b[n * 2] = h * 6.283; b[n * 2 + 1] = LANDSV[q * 2] * (.82 + keep * .36); n++; if (y < lo) lo = y; if (y > hi) hi = y; }
+  c.n = n; c.near.instanceCount = c.far.instanceCount = n; c.A.needsUpdate = c.B.needsUpdate = true; if (n) { c.sphere.center.set((cx + .5) * CHUNK, (lo + hi) / 2 + 8, (cz + .5) * CHUNK); c.sphere.radius = Math.hypot(CHUNK * .72, (hi - lo) / 2 + 14); }
+}
+function forestStep() { const F = FOREST, cam = camera.position, L = F.live, R = TREE_R / CHUNK; let budget = L.size ? 5 : 400;
+  for (const [k, c] of L) { const d = Math.hypot(c.sphere.center.x - cam.x, c.sphere.center.y - cam.y, c.sphere.center.z - cam.z), hd = Math.hypot((c.cx + .5) * CHUNK - cam.x, (c.cz + .5) * CHUNK - cam.z); if (hd > TREE_R + 700) { c.mesh.visible = false; L.delete(k); F.pool.push(c); continue; } c.mesh.visible = c.n > 0 && d < TREE_R + 340; const g = d < 720 ? c.near : c.far; if (c.mesh.geometry !== g) c.mesh.geometry = g; }
+  const x0 = Math.floor(cam.x / CHUNK), z0 = Math.floor(cam.z / CHUNK); if (!F.ring) { F.ring = []; const m = Math.ceil(R) + 1; for (let i = -m; i <= m; i++) for (let j = -m; j <= m; j++) if (Math.hypot(i, j) < R + .6) F.ring.push([i, j]); F.ring.sort((a, b) => a[0] ** 2 + a[1] ** 2 - b[0] ** 2 - b[1] ** 2); }
+  for (const [i, j] of F.ring) { const cx = x0 + i, cz = z0 + j, k = cx * 4096 + cz; if (L.has(k)) continue; if (budget-- <= 0) break; const c = F.pool.pop() || forestChunk(); c.cx = cx; c.cz = cz; c.sphere.center.set((cx + .5) * CHUNK, 0, (cz + .5) * CHUNK); plantChunk(c, cx, cz); L.set(k, c); c.mesh.visible = false; } }
+function updateScenery(now) {
+  sortClouds(); if (!terrain) return; LAND_U.time.value = (now / 1000) % 20000; const P = PALS[MAP.pal] || PALS.green, key = [mapId, grounds.length, PADS.length].join();
+  if (key !== SCN.key && now > SCN.t) { SCN.t = now + 900; if (!SCN.key || SCN.key.split(',')[0] !== mapId) forestPalette(P); else forestReset(); SCN.key = key; buildTowns(); }
+  if (!SCN.key || !FOREST.mat) return; const on = quality !== 'low' && P.treeLine > 0 && camera.position.y - floorAt(camera.position.x, camera.position.z) < 2500;
+  if (on) forestStep(); else if (FOREST.live.size) forestReset();
 }
 
 /* ================= models ================= */
@@ -804,31 +983,10 @@ function mergeParts(parts) {
   const out = new THREE.BufferGeometry(); out.setAttribute('position', new THREE.BufferAttribute(pos, 3)); out.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); out.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return out;
 }
-// air-to-air missile: white body, grey seeker, yellow warhead band, X-tail and canards
-const missileGeo = (() => {
-  const parts = [], rx = g => { g.rotateX(-Math.PI / 2); return g; };
-  parts.push({ geo: rx(new THREE.CylinderGeometry(.17, .17, 2.6, 10)), color: 0xeceff1 });
-  parts.push({ geo: rx(new THREE.ConeGeometry(.17, .55, 10)).translate(0, 0, -1.575), color: 0x4f565d });
-  parts.push({ geo: rx(new THREE.CylinderGeometry(.176, .176, .22, 10)).translate(0, 0, -.62), color: 0xd4a62a });
-  parts.push({ geo: rx(new THREE.CylinderGeometry(.13, .15, .16, 8)).translate(0, 0, 1.36), color: 0x2a2d30 });
-  for (let k = 0; k < 4; k++) {
-    const a = Math.PI / 4 + k * Math.PI / 2;
-    parts.push({ geo: new THREE.BoxGeometry(.035, .42, .55).translate(0, .38, 1.02).rotateZ(a), color: 0xdfe3e6 });
-    parts.push({ geo: new THREE.BoxGeometry(.03, .26, .3).translate(0, .3, -.85).rotateZ(a), color: 0xdfe3e6 });
-  }
-  return mergeParts(parts);
-})();
-const missileMat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: .25, roughness: .45 });
-function makeMissileMesh() { return new THREE.Mesh(missileGeo, missileMat); }
-const bombGeo = (() => { const parts = [], rx = g => { g.rotateX(-Math.PI / 2); return g; };
-  parts.push({ geo: rx(new THREE.CylinderGeometry(.32, .32, 1.6, 12)), color: 0x4d5a3c });
-  parts.push({ geo: rx(new THREE.SphereGeometry(.32, 12, 8)).translate(0, 0, -.8), color: 0x4d5a3c });
-  parts.push({ geo: rx(new THREE.ConeGeometry(.32, .9, 12)).rotateX(Math.PI).translate(0, 0, 1.25), color: 0x3f4a31 });
-  parts.push({ geo: rx(new THREE.CylinderGeometry(.33, .33, .08, 12)).translate(0, 0, -.35), color: 0xd4a62a });
-  for (let k = 0; k < 4; k++) parts.push({ geo: new THREE.BoxGeometry(.03, .5, .5).translate(0, .3, 1.45).rotateZ(Math.PI / 4 + k * Math.PI / 2), color: 0x3f4a31 });
-  return mergeParts(parts); })();
-
-/* ===== weapon models: every special weapon is modelled on a real store ===== */
+/* ===== weapon models: real stores at real size (metres). Missiles are enlarged a little once in flight so they stay readable ===== */
+const missileMat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: .2, roughness: .5, side: THREE.DoubleSide });
+function makeMissileMesh() { return new THREE.Mesh(WG.msl, missileMat); }
+const FLIGHT_K = 1.5;
 const WG = (() => {
   const rx = g => { g.rotateX(-Math.PI / 2); return g; };
   const ogiveG = (len, r, tip) => { const pts = []; for (let i = 0; i <= 10; i++) { const t = i / 10; pts.push(new THREE.Vector2(Math.max(tip, tip + (r - tip) * Math.sqrt(1 - t * t)), t * len)); } return new THREE.LatheGeometry(pts, 14); };
@@ -837,40 +995,49 @@ const WG = (() => {
     const tu = Math.max(0, root - tip - back), sh = new THREE.Shape(); sh.moveTo(0, 0); sh.lineTo(root, 0); sh.lineTo(tu + tip, span); sh.lineTo(tu, span); sh.closePath();
     const g = new THREE.ExtrudeGeometry(sh, { depth: th, bevelEnabled: false }); g.rotateY(Math.PI / 2); g.translate(-th / 2, y0 - .02, zTE); return g; };
   const ring = (g, n, a0 = Math.PI / 4) => { const out = []; for (let k = 0; k < n; k++) out.push(g.clone().rotateZ(a0 + k * Math.PI * 2 / n)); return out; };
-  // spec: L length, r radius, nose {len, tip, col}, body col, bands [[z, w, col]], fins [[zTE, root, tip, span, back, th, n, a0, col]], boxes [[w,h,d,x,y,z,col]], cyls [[r,l,x,y,z,col]]
+  // spec: L length, r radius, nose {len, tip, col, dome}, tail {len, r}, body col, bands [[z, w, col]], fins [[zTE, root, tip, span, sweep back of the tip TE, th, n, a0, col, r0]],
+  // boxes [[w,h,d,x,y,z,col]], cyls [[r,l,x,y,z,col]], balls [[r,x,y,z,col]]
   const build = sp => {
-    const parts = [], L = sp.L, r = sp.r, nl = sp.nose.len;
-    parts.push({ geo: rx(new THREE.CylinderGeometry(r, r, L - nl, 12)).translate(0, 0, nl / 2), color: sp.body });
+    const parts = [], L = sp.L, r = sp.r, nl = sp.nose.len, tl = sp.tail ? sp.tail.len : 0, N = 20, seg = (r0, r1, z0, z1, col) => parts.push({ geo: rx(new THREE.CylinderGeometry(r0, r1, z1 - z0, N)).translate(0, 0, (z0 + z1) / 2), color: col });
+    seg(r, r, -L / 2 + nl, L / 2 - tl, sp.body); if (tl) seg(r, sp.tail.r, L / 2 - tl, L / 2, sp.tail.col || sp.body);
     parts.push({ geo: rx(ogiveG(nl, r, sp.nose.tip)).translate(0, 0, -L / 2 + nl), color: sp.nose.col });
-    parts.push({ geo: rx(new THREE.CylinderGeometry(r * .78, r * .9, .14, 10)).translate(0, 0, L / 2 + .04), color: 0x25272a }); // nozzle
-    for (const [z, w, col] of sp.bands || []) parts.push({ geo: rx(new THREE.CylinderGeometry(r * 1.015, r * 1.015, w, 12)).translate(0, 0, z), color: col });
-    for (const f of sp.fins || []) for (const g of ring(finG(f[0], f[1], f[2], f[3], f[4], f[5], r), f[6] || 4, f[7] == null ? Math.PI / 4 : f[7])) parts.push({ geo: g, color: f[8] || sp.body });
+    if (sp.nose.tip > .012) { const d = new THREE.SphereGeometry(sp.nose.tip, 14, 8); d.translate(0, 0, -L / 2 + .004); parts.push({ geo: d, color: sp.nose.dome || sp.nose.col }); }
+    if (!sp.bomb) { const e = sp.tail ? sp.tail.r : r; seg(e * .82, e * .92, L / 2 - .02, L / 2 + .05, 0x25272a); parts.push({ geo: new THREE.CircleGeometry(e * .8, N).translate(0, 0, L / 2 + .03), color: 0x08090a }); }
+    for (const z of sp.joints || []) seg(r * 1.008, r * 1.008, z - .006, z + .006, 0x3a3e42); // section joints
+    for (const [z, w, col] of sp.bands || []) seg(r * 1.01, r * 1.01, z - w / 2, z + w / 2, col);
+    for (const f of sp.fins || []) for (const g of ring(finG(f[0], f[1], f[2], f[3], f[4], f[5], f[9] || r), f[6] || 4, f[7] == null ? Math.PI / 4 : f[7])) parts.push({ geo: g, color: f[8] || sp.body });
     for (const [w, h, d, x, y, z, col] of sp.boxes || []) parts.push({ geo: new THREE.BoxGeometry(w, h, d).translate(x, y, z), color: col });
-    for (const [cr, cl, x, y, z, col] of sp.cyls || []) parts.push({ geo: rx(new THREE.CylinderGeometry(cr, cr, cl, 10)).translate(x, y, z), color: col });
+    for (const [cr, cl, x, y, z, col] of sp.cyls || []) parts.push({ geo: rx(new THREE.CylinderGeometry(cr, cr, cl, 12)).translate(x, y, z), color: col });
+    for (const [br, x, y, z, col] of sp.balls || []) parts.push({ geo: new THREE.SphereGeometry(br, 12, 8).translate(x, y, z), color: col });
     const g = mergeParts(parts); g.userData.L = L; return g; };
-  const W = {};
-  // QAAM: AIM-9X Sidewinder — IR dome, small forward canards, four big tail fins, yellow/blue bands
-  W.qaam = build({ L: 3.0, r: .125, body: 0xc9ced2, nose: { len: .55, tip: .05, col: 0x59636e }, bands: [[-.5, .06, 0x2d5a9a], [-.4, .05, 0xd4a62a], [.9, .05, 0x2d5a9a]],
-    fins: [[-.6, .32, .14, .2, .05, .03, 4, Math.PI / 4, 0xb8bec4], [1.5, .46, .2, .32, .1, .03, 4, Math.PI / 4, 0xb8bec4]] });
-  // QAAM-R: IRIS-T — long-chord body strakes, cropped-delta tail fins, red-banded grey body
-  W.qaamr = build({ L: 2.95, r: .125, body: 0x9aa1a6, nose: { len: .5, tip: .07, col: 0x24272a }, bands: [[-.7, .06, 0xc8302a], [.3, .06, 0xc8302a]],
-    fins: [[.15, 1.1, .5, .13, .12, .03, 4, Math.PI / 4, 0x7d848a], [1.5, .55, .26, .28, .1, .03, 4, Math.PI / 4, 0x7d848a]], boxes: [[.05, .05, .4, 0, .16, -.5, 0xe0701c]] });
-  // HVAA: MBDA Meteor — slim dark body, two rectangular ramjet intakes on the flanks, small tail fins
-  W.hvaa = build({ L: 3.7, r: .14, body: 0x303a46, nose: { len: .75, tip: .03, col: 0x6e747c }, bands: [[-.6, .06, 0xe0701c], [1.0, .05, 0xe0701c]],
-    fins: [[1.85, .4, .2, .26, .08, .03, 4, Math.PI / 4, 0x262d36]], boxes: [[.12, .2, 1.4, .2, 0, .1, 0x1b1f24], [.12, .2, 1.4, -.2, 0, .1, 0x1b1f24], [.14, .1, .18, .21, 0, -.62, 0x0a0b0c], [.14, .1, .18, -.21, 0, -.62, 0x0a0b0c]] });
-  // 4AAM: AIM-54 Phoenix — fat white body, black radome, four large long-chord mid-body wings
-  W['4aam'] = build({ L: 4.1, r: .2, body: 0xe6e9ea, nose: { len: .95, tip: .04, col: 0x1b1d20 }, bands: [[-.8, .07, 0x1b1d20], [1.3, .07, 0x1b1d20]],
-    fins: [[.55, 1.6, .55, .62, .55, .04, 4, Math.PI / 4, 0xdfe3e5], [2.05, .5, .26, .3, .1, .03, 4, Math.PI / 4, 0x2a2d30]] });
-  // UGB: Mk-82 "Snakeye" — olive slick bomb with the four big air-brake plates
-  W.ugb = build({ L: 2.5, r: .26, body: 0x4d5a3c, nose: { len: .7, tip: .06, col: 0x4d5a3c }, bands: [[-.25, .09, 0xd4a62a], [.35, .09, 0xd4a62a]],
-    fins: [[1.5, .9, .9, .52, 0, .035, 4, Math.PI / 4, 0x3f4a31]], cyls: [[.05, .3, 0, 0, -1.4, 0x25272a]] });
-  // BNK: GBU-28 bunker buster — very long, slim, pointed; nose canards + tail fins, yellow bands
-  W.bnk = build({ L: 4.3, r: .2, body: 0x4a5738, nose: { len: 1.25, tip: .02, col: 0x3d4830 }, bands: [[-.5, .1, 0xd4a62a], [.7, .1, 0xd4a62a], [1.5, .07, 0xd4a62a]],
-    fins: [[-.85, .28, .12, .17, .05, .03, 4, 0, 0x2f3825], [2.0, .6, .32, .34, .1, .035, 4, Math.PI / 4, 0x2f3825]] });
-  // Hydra 70 rocket (in flight)
-  W.rkt = build({ L: 1.5, r: .07, body: 0x4a5238, nose: { len: .28, tip: .02, col: 0xc8302a }, bands: [[-.1, .05, 0xd4a62a]], fins: [[.75, .26, .26, .17, 0, .02, 4, Math.PI / 4, 0x2a2d30]] });
+  const W = {}, X = Math.PI / 4;
+  // standard missile: AIM-120C AMRAAM, 3.66 m x 178 mm. White radome, cropped mid-body wings, clipped tail controls, yellow/brown bands
+  W.msl = build({ L: 3.66, r: .089, body: 0xb4bbc0, nose: { len: .62, tip: .008, col: 0xe4e6e4 }, joints: [-.72, -.25, .95], bands: [[-.62, .05, 0xc9a02c], [.25, .05, 0x6b4a2c]],
+    fins: [[.42, .5, .07, .155, .0, .014, 4, X, 0xa7aeb4], [1.78, .36, .2, .17, .03, .014, 4, X, 0xa7aeb4]], boxes: [[.03, .02, 2.2, 0, .092, .3, 0x9aa1a6], [.06, .05, .1, 0, .105, -.4, 0x33373b], [.06, .05, .1, 0, .105, .7, 0x33373b]] });
+  // QAAM: AIM-9X Sidewinder, 3.02 m x 127 mm. Glass seeker dome, fixed forward fins, small tail controls with jet vanes
+  W.qaam = build({ L: 3.02, r: .0635, body: 0xaeb5ba, nose: { len: .16, tip: .042, col: 0x6c7479, dome: 0x1a2228 }, joints: [-1.05, -.7, -.35], bands: [[-.55, .045, 0xc9a02c], [.1, .045, 0x6b4a2c]],
+    fins: [[-.72, .3, .1, .11, .02, .01, 4, X, 0x9aa2a8], [1.46, .26, .15, .155, .02, .01, 4, X, 0x9aa2a8]], boxes: [[.05, .045, .07, 0, .08, -.6, 0x33373b], [.05, .045, .07, 0, .08, .2, 0x33373b], [.05, .045, .07, 0, .08, 1.0, 0x33373b]] });
+  // QAAM-R: IRIS-T, 2.94 m x 127 mm. Long low-aspect mid-body strakes, cropped tail fins, thrust-vector vanes
+  W.qaamr = build({ L: 2.94, r: .0635, body: 0x8d969b, nose: { len: .3, tip: .034, col: 0x5d666b, dome: 0x14191d }, joints: [-.95, -.5], bands: [[-.66, .04, 0xc9a02c], [-.05, .04, 0x7a3a2a]],
+    fins: [[.75, 1.25, .75, .1, .06, .01, 4, X, 0x7f888e], [1.44, .3, .16, .155, .05, .01, 4, X, 0x7f888e]] });
+  // HVAA: MBDA Meteor, 3.65 m x 178 mm. Two side-mounted ramjet ducts on the lower body, four tail fins, no wings
+  W.hvaa = build({ L: 3.65, r: .089, body: 0xa9b0b4, nose: { len: .72, tip: .006, col: 0xd8dad8 }, joints: [-.85, -.3], bands: [[-.7, .045, 0xc9a02c], [.05, .045, 0x6b4a2c]],
+    fins: [[1.8, .38, .2, .22, .04, .014, 4, X, 0x9aa1a6]], boxes: [[.075, .1, 1.75, .115, -.055, .9, 0x959ca1], [.075, .1, 1.75, -.115, -.055, .9, 0x959ca1], [.055, .08, .04, .115, -.055, .015, 0x0a0b0c], [.055, .08, .04, -.115, -.055, .015, 0x0a0b0c]] });
+  // 4AAM: AIM-54 Phoenix, 4.01 m x 380 mm. Fat white body, long-chord delta wings, tail controls right behind them
+  W['4aam'] = build({ L: 4.01, r: .19, body: 0xdadedc, nose: { len: 1.0, tip: .014, col: 0xbfb9a8 }, tail: { len: .12, r: .165 }, joints: [-.95, -.35, .3], bands: [[-.55, .07, 0xc9a02c], [.75, .07, 0x6b4a2c]],
+    fins: [[1.32, 1.45, .12, .27, 0, .02, 4, X, 0xd0d4d2], [1.9, .44, .28, .26, .04, .02, 4, X, 0xc4c9c7]], boxes: [[.05, .03, 2.4, 0, .195, .5, 0xb8bcba]] });
+  // MLM-8: compact pack missile, about half an AMRAAM
+  W.mlx = build({ L: 1.85, r: .08, body: 0xa2aaae, nose: { len: .4, tip: .012, col: 0xd9dbd8 }, joints: [-.35, .2], bands: [[-.28, .04, 0xc9a02c]], fins: [[.9, .24, .13, .13, .02, .012, 4, X, 0x8f979c]] });
+  // UGB: Mk-82 500 lb bomb, 2.21 m x 273 mm. Slim streamlined case, conical tail with four swept fins, nose fuze, yellow HE band
+  W.ugb = build({ bomb: 1, L: 2.21, r: .137, body: 0x4b5236, nose: { len: .78, tip: .03, col: 0x4b5236, dome: 0x8a8d86 }, tail: { len: .78, r: .055, col: 0x454c32 }, bands: [[-.36, .06, 0xc9a02c]],
+    fins: [[1.1, .52, .3, .15, 0, .012, 4, X, 0x3f462e, .06]], boxes: [[.05, .05, .07, 0, .15, -.18, 0x25272a], [.05, .05, .07, 0, .15, .18, 0x25272a]] });
+  // BNK: GBU-28 bunker buster, 5.7 m x 370 mm. Gun-barrel body, gimballed laser seeker with ring tail, canards, wide folding tail fins
+  W.bnk = build({ bomb: 1, L: 5.0, r: .185, body: 0x4b5236, nose: { len: .7, tip: .075, col: 0x474d33 }, joints: [-1.7, 1.6], bands: [[-1.45, .07, 0xc9a02c]], tail: { len: .3, r: .15 },
+    fins: [[-1.85, .34, .16, .22, .04, .014, 4, X, 0x3b412b], [2.48, .75, .42, .48, .05, .018, 4, X, 0x3b412b]], cyls: [[.055, .3, 0, 0, -2.62, 0x3b412b], [.09, .09, 0, 0, -2.58, 0x25272a]], balls: [[.06, 0, 0, -2.78, 0x1a2228]], boxes: [[.06, .06, .1, 0, .2, -.4, 0x25272a], [.06, .06, .1, 0, .2, .4, 0x25272a]] });
+  // Hydra 70 rocket, 70 mm with wrap-around fins open
+  W.rkt = build({ L: 1.4, r: .035, body: 0x4a5238, nose: { len: .22, tip: .006, col: 0x3a4030 }, bands: [[-.42, .04, 0xc9a02c]], fins: [[.7, .16, .16, .07, 0, .006, 4, X, 0x8a8d86]] });
   return W; })();
-const rocketGeo = WG.rkt;
+const rocketGeo = WG.rkt, bombGeo = WG.ugb;
 
 function flatPart(points, depth, mat) {
   const sh = new THREE.Shape(); sh.moveTo(points[0][0], points[0][1]); for (let i = 1; i < points.length; i++) sh.lineTo(points[i][0], points[i][1]);
@@ -933,18 +1100,15 @@ const SKIN = (() => {
     const hc = document.createElement('canvas'); hc.width = W; hc.height = H; const h = hc.getContext('2d');
     const rc = document.createElement('canvas'); rc.width = W; rc.height = H; const r = rc.getContext('2d');
     g.fillStyle = '#f2f2f2'; g.fillRect(0, 0, W, H); h.fillStyle = '#808080'; h.fillRect(0, 0, W, H); r.fillStyle = camo ? '#a8a8a8' : '#8c8c8c'; r.fillRect(0, 0, W, H);
-    // panels: slightly different sheen per panel, very slight pillowing between rivet lines
-    for (let i = 0; i < 90; i++) { const x = rand(0, W), y = rand(0, H), w = rand(30, 160), hh = rand(20, 90), v = rand(-22, 22) | 0;
-      r.fillStyle = `rgb(${140 + v},${140 + v},${140 + v})`; r.fillRect(x, y, w, hh);
-      const gr = h.createRadialGradient(x + w / 2, y + hh / 2, 0, x + w / 2, y + hh / 2, Math.max(w, hh) * .6); gr.addColorStop(0, 'rgba(255,255,255,.06)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); h.fillStyle = gr; h.fillRect(x, y, w, hh);
-      g.fillStyle = `rgba(${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${Math.abs(v) / 900})`; g.fillRect(x, y, w, hh); }
-    if (camo) for (let i = 0; i < 70; i++) { g.fillStyle = `rgba(0,0,0,${rand(.08, .2)})`; g.beginPath(); const x = rand(0, W), y = rand(0, H); g.moveTo(x, y); for (let k = 0; k < 5; k++) g.lineTo(x + rand(-140, 140), y + rand(-70, 70)); g.closePath(); g.fill(); }
-    for (let i = 0; i < 2600; i++) { const a = rand(0, .05), x = rand(0, W), y = rand(0, H), w = rand(2, 30), hh = rand(1, 6); g.fillStyle = `rgba(0,0,0,${a})`; g.fillRect(x, y, w, hh); r.fillStyle = `rgba(255,255,255,${a * 2.2})`; r.fillRect(x, y, w, hh); } // grime: darker and duller
-    const line = (fn) => { for (const [ctx, st, lw] of [[g, 'rgba(30,34,38,.32)', 1.1], [h, 'rgba(0,0,0,.5)', 1.2], [r, 'rgba(255,255,255,.4)', 1.6]]) { ctx.strokeStyle = st; ctx.lineWidth = lw; fn(ctx); } };
-    for (let i = 0; i < 9; i++) { const y = (i + .5) / 9 * H + rand(-12, 12) | 0; line(ctx => { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }); }
-    for (let i = 0; i < 40; i++) { const x = rand(0, W) | 0, y = rand(0, H) | 0, hh = rand(30, 200); line(ctx => { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + hh); ctx.stroke(); }); }
-    for (let i = 0; i < 26; i++) { const x = rand(0, 1000), y = rand(0, 490), w = rand(20, 90), hh = rand(14, 50); line(ctx => ctx.strokeRect(x, y, w, hh)); } // access panels
-    for (let i = 0; i < 2400; i++) { const x = rand(0, W), y = rand(0, H); g.fillStyle = 'rgba(20,22,24,.5)'; g.fillRect(x, y, 1.3, 1.3); h.fillStyle = 'rgba(0,0,0,.5)'; h.fillRect(x, y, 1.6, 1.6); } // fasteners
+    // panel layout by recursive subdivision (the tile covers 8 m x 4 m): staggered plates, rivet rows along every seam, screwed access hatches
+    const P = []; (function cut(x, y, w, hh, d) { const lim = d < 2 ? 1e9 : rand(60, 230); if (w < lim && hh < lim * .8 || d > 7) { P.push([x, y, w, hh]); return; }
+      if (w > hh * rand(.7, 1.5)) { const k = Math.round(w * rand(.32, .68)); cut(x, y, k, hh, d + 1); cut(x + k, y, w - k, hh, d + 1); } else { const k = Math.round(hh * rand(.32, .68)); cut(x, y, w, k, d + 1); cut(x, y + k, w, hh - k, d + 1); } })(0, 0, W, H, 0);
+    for (const [x, y, w, hh] of P) { const v = rand(-1, 1); g.fillStyle = `rgba(${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${Math.abs(v) * .045})`; g.fillRect(x, y, w, hh); const q = 140 + v * 20 | 0; r.fillStyle = `rgb(${q},${q},${q})`; r.fillRect(x, y, w, hh); }
+    if (camo) for (let i = 0; i < 26; i++) { const x = rand(0, W), y = rand(0, H), R = rand(20, 90), gr = g.createRadialGradient(x, y, 0, x, y, R); gr.addColorStop(0, 'rgba(0,0,0,.09)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x - R, y - R, R * 2, R * 2); }
+    for (let i = 0; i < 900; i++) { const a = rand(.01, .05), x = rand(0, W), y = rand(0, H), w = rand(20, 150); g.fillStyle = `rgba(10,12,14,${a})`; g.fillRect(x, y, w, rand(1, 3)); r.fillStyle = `rgba(255,255,255,${a * 2})`; r.fillRect(x, y, w, 2); } // streaks along the airflow
+    const seam = (x, y, w, hh, a) => { g.fillStyle = `rgba(22,25,28,${a})`; h.fillStyle = `rgba(0,0,0,${a * 1.2})`; r.fillStyle = `rgba(255,255,255,${a * .6})`; for (const c2 of [g, h, r]) c2.fillRect(x, y, w, hh); };
+    for (const [x, y, w, hh] of P) { seam(x, y, w, 1.5, .5); seam(x, y, 1.5, hh, .5); g.fillStyle = 'rgba(20,22,24,.28)'; h.fillStyle = 'rgba(0,0,0,.35)'; for (const c2 of [g, h]) { for (let k = 6; k < w - 3; k += 9) { c2.fillRect(x + k, y + 5, 1.2, 1.2); c2.fillRect(x + k, y + hh - 5, 1.2, 1.2); } for (let k = 6; k < hh - 3; k += 9) { c2.fillRect(x + 5, y + k, 1.2, 1.2); c2.fillRect(x + w - 5, y + k, 1.2, 1.2); } } }
+    for (let i = 0; i < 16; i++) { const x = rand(0, W - 60) | 0, y = rand(0, H - 40) | 0, w = rand(18, 48) | 0, hh = rand(12, 30) | 0; seam(x, y, w, 1, .45); seam(x, y + hh, w, 1, .45); seam(x, y, 1, hh, .45); seam(x + w, y, 1, hh, .45); }
     const tex = (cv) => { const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; return t; };
     return { map: tex(c), nrm: tex(toNormal(hc, 1.5)), rough: tex(rc) };
   };
@@ -959,64 +1123,279 @@ const DECAL = {
 };
 // ogive nose: blunt rounded radome rather than a cone. Returns sections from the tip to (z1, R, H)
 function ogive(z0, z1, R, H, extra = {}, n = 7) { const out = []; for (let i = 0; i <= n; i++) { const t = i / n, f = Math.pow(1 - Math.pow(1 - t, 2.2), .55); out.push(Object.assign({ z: lerp(z0, z1, t), w: Math.max(.03, R * f), h: Math.max(.03, H * f) }, extra)); } return out; }
-// airframe definitions (right half; the builder mirrors). Units: metres.
+/* ================= airframe kit =================
+   Airframes are drawn at real size (metres) from cross-sections and true wing planforms. Stations are measured from the nose tip
+   and shifted by `off`. Everything static is merged per material into one cached blueprint per shape, so a jet is ~10 draw calls. */
+const SEC_DEF = [0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0]; // s, half width, height above, height below, y, exponent top, exponent bottom, x, skew, rake, vee
+const secN = a => SEC_DEF.map((d, i) => a[i] == null ? d : a[i]);
+// monotone cubic through the sections: smooth hull lines without overshoot
+function secAt(S, s) {
+  let i = 0; while (i < S.length - 2 && s > S[i + 1][0]) i++;
+  const a = S[i], b = S[i + 1], p = S[i - 1] || a, q = S[i + 2] || b, h = b[0] - a[0] || 1e-6, t = clamp((s - a[0]) / h, 0, 1), out = [s];
+  for (let k = 1; k < 11; k++) {
+    const d = (b[k] - a[k]) / h, d0 = i ? (a[k] - p[k]) / (a[0] - p[0] || 1e-6) : d, d1 = S[i + 2] ? (q[k] - b[k]) / (q[0] - b[0] || 1e-6) : d;
+    let m0 = i ? (d0 * d <= 0 ? 0 : 2 * d0 * d / (d0 + d)) : d * 1.3, m1 = S[i + 2] ? (d1 * d <= 0 ? 0 : 2 * d1 * d / (d1 + d)) : d;
+    const t2 = t * t, t3 = t2 * t; out[k] = (2 * t3 - 3 * t2 + 1) * a[k] + (t3 - 2 * t2 + t) * h * m0 + (3 * t2 - 2 * t3) * b[k] + (t3 - t2) * h * m1;
+  }
+  return out;
+}
+function ringPts(S, n, off, k = 1, ds = 0) {
+  const out = []; for (let j = 0; j <= n; j++) { const a = j / n * Math.PI * 2, c = Math.cos(a), s = Math.sin(a), e = 2 / (s >= 0 ? S[5] : S[6]);
+    const x = S[1] * k * Math.sign(c) * Math.pow(Math.abs(c), e), y = (s >= 0 ? S[2] : S[3]) * k * Math.sign(s) * Math.pow(Math.abs(s), e);
+    out.push([x + S[7] + S[8] * y, y + S[4], S[0] + ds - off + S[9] * y + S[10] * (1 - Math.abs(x) / (S[1] || 1))]); }
+  return out;
+}
+// skin over a list of closed rings. uv in metres (texture tile = 8 m x 4 m)
+function skinRings(R) {
+  const n = R[0].length, pos = [], uv = [], idx = [];
+  for (const r of R) { let v = 0; r.forEach((p, j) => { if (j) v += Math.hypot(p[0] - r[j - 1][0], p[1] - r[j - 1][1]); pos.push(p[0], p[1], p[2]); uv.push(p[2] / 8, v / 4); }); }
+  for (let i = 0; i < R.length - 1; i++) for (let j = 0; j < n - 1; j++) { const a = i * n + j, b = a + n; idx.push(a, a + 1, b, b, a + 1, b + 1); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+  const N = g.attributes.normal; for (let i = 0; i < R.length; i++) { const a = i * n, b = a + n - 1, x = N.getX(a) + N.getX(b), y = N.getY(a) + N.getY(b), z = N.getZ(a) + N.getZ(b), l = Math.hypot(x, y, z) || 1; N.setXYZ(a, x / l, y / l, z / l); N.setXYZ(b, x / l, y / l, z / l); }
+  return g;
+}
+function fanCap(r, back) { const n = r.length, pos = [], uv = [], idx = []; let x = 0, y = 0, z = 0; for (const p of r) { x += p[0] / n; y += p[1] / n; z += p[2] / n; } pos.push(x, y, z); uv.push(0, 0);
+  r.forEach((p, j) => { pos.push(...p); uv.push(p[0] / 8, p[1] / 4); if (j) back ? idx.push(0, j, j + 1) : idx.push(0, j + 1, j); });
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals(); return g; }
+const foilH = c => Math.max(0, 4 * c * (1 - c) * .92 + .5 * Math.sqrt(Math.max(c, 0)) * (1 - c) * (1 - c));
+// wing panel through stations [x, y, sLE, sTE, thickness ratio], between chord fractions c0..c1. tag: 'edge' marks LE/TE strips, 'fin' stores height
+function panelGeo(st, off, c0 = 0, c1 = 1, tag = 0, nc = 12) {
+  const pos = [], uv = [], ap = [], idx = [], cs = []; for (let j = 0; j <= nc; j++) { const f = j / nc; cs.push(lerp(c0, c1, c0 < .01 ? f * f * .55 + f * .45 : f)); }
+  const row = nc + 1, H = st[st.length - 1][0] || 1, pt = (S, c, sg) => { const ch = S[3] - S[2]; return [S[0], S[1] + sg * (S[4] || .05) * ch * .5 * foilH(c), S[2] - off + ch * c]; };
+  const put = (S, c, sg, k = 1) => { const p = pt(S, c, sg * k), ch = S[3] - S[2]; pos.push(...p); uv.push(p[2] / 8, S[0] / 4 + (sg > 0 ? 0 : .5)); ap.push(p[0], p[1], p[2], tag === 'fin' ? 2 + clamp(S[0] / H, 0, 1) : tag === 'edge' && (c * ch < .28 || (1 - c) * ch < .2) ? 1 : 0); };
+  for (const sg of [1, -1]) for (const S of st) for (const c of cs) put(S, c, sg);
+  const low = st.length * row;
+  for (let i = 0; i < st.length - 1; i++) for (let j = 0; j < nc; j++) { const a = i * row + j, b = a + 1, c = a + row, d = c + 1; idx.push(a, b, c, b, d, c); const A = low + a, B = low + b, C = low + c, D = low + d; idx.push(A, C, B, B, C, D); }
+  const strip = (list, flip) => { const b0 = pos.length / 3; for (const [S, c] of list) { put(S, c, 1, .93); put(S, c, -1, .93); } for (let i = 0; i < list.length - 1; i++) { const a = b0 + i * 2; flip ? idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3) : idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); } };
+  strip(cs.map(c => [st[st.length - 1], c]), false); strip(cs.map(c => [st[0], c]), true);
+  if (c1 < .999) strip(st.map(S => [S, c1]), true); if (c0 > .001) strip(st.map(S => [S, c0]), false);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('aP', new THREE.Float32BufferAttribute(ap, 4)); g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+function stAt(st, x) { let i = 0; while (i < st.length - 2 && x > st[i + 1][0]) i++; const a = st[i], b = st[i + 1], t = clamp((x - a[0]) / (b[0] - a[0] || 1e-6), 0, 1); return a.map((v, k) => lerp(v == null ? .05 : v, b[k] == null ? .05 : b[k], t)); }
+const stCut = (st, xa, xb) => [stAt(st, xa), ...st.filter(S => S[0] > xa + .01 && S[0] < xb - .01), stAt(st, xb)];
+// merge indexed geometries (position, normal, uv, aP) with optional mirroring across the centre plane
+function mergeHull(list) {
+  let nv = 0, ni = 0; for (const { geo } of list) { if (!geo.index) { const c = geo.attributes.position.count; geo.setIndex([...Array(c).keys()]); } nv += geo.attributes.position.count; ni += geo.index.count; }
+  const P = new Float32Array(nv * 3), N = new Float32Array(nv * 3), U = new Float32Array(nv * 2), A = new Float32Array(nv * 4), I = new Uint32Array(ni); let v = 0, i = 0;
+  for (const { geo, mir } of list) { const p = geo.attributes.position, n = geo.attributes.normal, t = geo.attributes.uv, a = geo.attributes.aP, c = p.count, sg = mir ? -1 : 1;
+    for (let k = 0; k < c; k++) { const o = v + k; P[o * 3] = p.getX(k) * sg; P[o * 3 + 1] = p.getY(k); P[o * 3 + 2] = p.getZ(k); N[o * 3] = n.getX(k) * sg; N[o * 3 + 1] = n.getY(k); N[o * 3 + 2] = n.getZ(k); if (t) { U[o * 2] = t.getX(k); U[o * 2 + 1] = t.getY(k); }
+      if (a) { A[o * 4] = a.getX(k); A[o * 4 + 1] = a.getY(k); A[o * 4 + 2] = a.getZ(k); A[o * 4 + 3] = a.getW(k); } else { A[o * 4] = p.getX(k); A[o * 4 + 1] = p.getY(k); A[o * 4 + 2] = p.getZ(k); } }
+    const ix = geo.index; for (let k = 0; k < ix.count; k += 3) { const x = ix.getX(k) + v, y = ix.getX(k + 1) + v, z = ix.getX(k + 2) + v; I[i++] = x; I[i++] = mir ? z : y; I[i++] = mir ? y : z; }
+    v += c; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(N, 3)); g.setAttribute('uv', new THREE.BufferAttribute(U, 2)); g.setAttribute('aP', new THREE.BufferAttribute(A, 4)); g.setIndex(new THREE.BufferAttribute(I, 1)); return g;
+}
+const withAP = (g, src) => { if (!g.attributes.aP) { const p = (src || g).attributes.position, a = new Float32Array(p.count * 4); for (let k = 0; k < p.count; k++) { a[k * 4] = p.getX(k); a[k * 4 + 1] = p.getY(k); a[k * 4 + 2] = p.getZ(k); } g.setAttribute('aP', new THREE.BufferAttribute(a, 4)); } return g; };
+function airKit(off) {
+  const parts = {}, B = { hinges: [], decals: [], vapor: [], pylons: [], nozzles: [] };
+  const put = (slot, geo, mir) => { (parts[slot] = parts[slot] || []).push({ geo }); if (mir) parts[slot].push({ geo, mir: true }); return geo; };
+  const K = {
+    B, put,
+    // o: m slot, mir, n ring points, sub steps, cap (close the tail), open (raw first ring kept)
+    hull(secs, o = {}) { const S = secs.map(secN), n = o.n || 40, R = []; for (let i = 0; i < S.length - 1; i++) { const sub = o.lin ? 1 : o.sub || 4; for (let k = 0; k < sub; k++) R.push(ringPts(o.lin ? S[i] : secAt(S, lerp(S[i][0], S[i + 1][0], k / sub)), n, off)); } R.push(ringPts(S[S.length - 1], n, off));
+      put(o.m || 'body', skinRings(R), o.mir); if (o.cap) put(o.cap === true ? 'cap' : o.cap, fanCap(R[R.length - 1]), o.mir); return S; },
+    // hull with an open air intake: sharp lip, inner duct, compressor face deep inside
+    intake(secs, o = {}) { const S = K.hull(secs, Object.assign({ mir: true }, o)), n = o.n || 40, mir = o.mir !== false, a = S[0], deep = o.deep || 1.7, b = secAt(S, a[0] + deep), th = o.lip || .05;
+      const inn = (s, d) => { const q = s.slice(); q[1] = Math.max(.05, q[1] - d); q[2] = Math.max(.04, q[2] - d); q[3] = Math.max(.04, q[3] - d); return q; }, mid = secAt(S, a[0] + .35); mid[9] = a[9]; b[9] = 0;
+      put('lip', skinRings([ringPts(a, n, off), ringPts(inn(a, th), n, off, 1, -.015)]), mir); const back = ringPts(inn(b, th * 2.4), n, off);
+      put('duct', skinRings([ringPts(inn(a, th), n, off, 1, -.015), ringPts(inn(mid, th * 1.3), n, off), back]), mir); put('deep', fanCap(back), mir);
+      const fr = Math.min(b[1], b[2], b[3]) * .8; for (let k = 0; k < 14; k++) { const bl = new THREE.PlaneGeometry(fr * .2, fr); bl.translate(0, fr * .55, 0); bl.rotateY(.6); bl.rotateZ(k / 14 * Math.PI * 2); bl.translate(b[7], b[4], b[0] - off - .06); put('fan', bl, mir); }
+      const sp = new THREE.ConeGeometry(fr * .28, fr * .5, 12); sp.rotateX(-Math.PI / 2); sp.translate(b[7], b[4], b[0] - off - .15); put('fan', sp, mir); return S; },
+    panel(st, o = {}) { put(o.m || 'body', panelGeo(st, off, o.c0 || 0, o.c1 || 1, o.tag, o.nc), o.mir !== false); },
+    // main wing with a flap and an aileron cut out along their hinge lines: flap/ail = [x inner, x outer, chord fraction of the hinge]
+    wing(st, o) { const x0 = st[0][0], x1 = st[st.length - 1][0], cuts = [['flap', ...o.flap], ['ail', ...o.ail]]; let x = x0;
+      for (const [name, a, b, h] of cuts) { if (a > x + .02) K.panel(stCut(st, x, a), { tag: o.tag, nc: o.nc }); const seg = stCut(st, a, b); K.panel(seg, { c1: h + .004, tag: o.tag, nc: o.nc }); K.hinge(name, seg, h, o.tag); x = b; }
+      if (x < x1 - .02) K.panel(stCut(st, x, x1), { tag: o.tag, nc: o.nc }); B.wing = st;
+      const v = panelGeo(stCut(st, x0, lerp(x0, x1, .55)).map(S => [S[0], S[1] + .1, S[2] + .3, S[3] - .4, .05]), off, 0, 1, 0, 5); B.vapor.push(v); },
+    hinge(name, seg, h, tag) { const g = panelGeo(seg, off, h, 1, tag, 4), P = S => new V3(S[0], S[1], S[2] - off + (S[3] - S[2]) * h), A = P(seg[0]), d = P(seg[seg.length - 1]).sub(A).normalize(), yaw = Math.atan2(-d.z, d.x); g.translate(-A.x, -A.y, -A.z); g.rotateY(-yaw); B.hinges.push({ name, geo: g, pos: A, yaw }); },
+    stab(st, piv, o = {}) { const g = panelGeo(st, off, 0, 1, o.tag, 10), p = new V3(piv[0], piv[1], piv[2] - off); g.translate(-p.x, -p.y, -p.z); B.hinges.push({ name: 'stab', geo: g, pos: p }); B.canard = !!o.canard; },
+    // fin stations are [height, 0, sLE, sTE, t]; cant leans outward; rud = [h0, h1, chord fraction]
+    fin(o) { const st = o.st, mir = o.mir !== false, M = new THREE.Matrix4().compose(new V3(o.x || 0, o.y, 0), new Q4().setFromEuler(new THREE.Euler(0, 0, -(o.cant || 0))), new V3(1, 1, 1)), bake = g => { g.rotateZ(Math.PI / 2); g.applyMatrix4(M); put('body', g, mir); };
+      const [r0, r1, c] = o.rud || [0, 0, 1], x0 = st[0][0], x1 = st[st.length - 1][0], seg = (a, b, c1) => { const g = panelGeo(stCut(st, a, b), off, 0, c1, 'fin', 10), ap = g.attributes.aP; for (let k = 0; k < ap.count; k++) ap.setW(k, 2 + clamp(g.attributes.position.getX(k) / x1, 0, 1)); bake(g); };
+      if (!o.rud) seg(x0, x1, 1); else { if (r0 > x0 + .02) seg(x0, r0, 1); seg(r0, r1, c + .004); if (r1 < x1 - .02) seg(r1, x1, 1);
+        const sg = stCut(st, r0, r1), g = panelGeo(sg, off, c, 1, 'fin', 4), ap = g.attributes.aP; for (let k = 0; k < ap.count; k++) ap.setW(k, 2 + clamp(g.attributes.position.getX(k) / x1, 0, 1)); g.rotateZ(Math.PI / 2);
+        const P = S => new V3(0, S[0], S[2] - off + (S[3] - S[2]) * c), A = P(sg[0]), q = new Q4().setFromUnitVectors(UP_, P(sg[sg.length - 1]).sub(A).normalize()); g.translate(-A.x, -A.y, -A.z); g.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(q.clone().invert()));
+        B.hinges.push({ name: 'rud', geo: g, fin: [o.x || 0, o.y, o.cant || 0], pos: A, q, single: !mir }); }
+      const hm = x1 * .5, S = stAt(st, hm), ch = S[3] - S[2]; B.decals.push({ k: 'num', h: hm, s: S[2] + ch * .5 - off, fin: [o.x || 0, o.y, o.cant || 0], th: S[4] * ch * .5 + .015, mir, size: Math.min(.95, ch * .45) }); },
+    // bubble canopy: glass, frame hoops, cockpit tub, ejection seat(s) and pilot(s)
+    canopy(secs, o = {}) { const S = secs.map(secN); K.hull(secs, { m: 'glass', n: 36, sub: 6 });
+      for (const f of o.frames || []) { const a = secAt(S, f), b = secAt(S, f + (o.fw || .07)); for (const q of [a, b]) { q[1] += .012; q[2] += .012; } put('dark', skinRings([ringPts(a, 36, off), ringPts(b, 36, off)])); }
+      const fl = [], n = 14, s0 = S[0][0] + .15, s1 = S[S.length - 1][0] - .2; for (let i = 0; i <= n; i++) { const q = secAt(S, lerp(s0, s1, i / n)); fl.push(q); }
+      const tub = new THREE.BufferGeometry(), tp = [], ti = []; fl.forEach((q, i) => { tp.push(-q[1] * .95, q[4] + .06, q[0] - off, q[1] * .95, q[4] + .06, q[0] - off); if (i) { const a = i * 2 - 2; ti.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); } });
+      tub.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3)); tub.setIndex(ti); tub.computeVertexNormals(); put('pit', tub);
+      for (const s of o.seats) { const q = secAt(S, s), y = q[4] + .06, z = s - off, top = q[2] - .06, k = clamp(top / .72, .6, 1);
+        const bx = (m, w, h, d, x, yy, zz) => { const g = new THREE.BoxGeometry(w * k, h * k, d * k); g.translate(x * k, y + yy * k, z + zz * k); put(m, g); };
+        bx('pit', .44, .62, .16, 0, .3, .3); bx('pit', .3, .2, .14, 0, .66, .27); bx('suit', .4, .3, .24, 0, .12, .06); bx('pit', .62, .2, .3, 0, .12, -.62); bx('metal', .02, .2, .2, -.1, .3, -.6); bx('metal', .02, .2, .2, .1, .3, -.6);
+        const hm = new THREE.SphereGeometry(.145 * k, 14, 10); hm.translate(0, y + .46 * k, z + .04); put('helm', hm); const vz = new THREE.SphereGeometry(.15 * k, 12, 8, 0, Math.PI * 2, .9, .9); vz.rotateX(-.5); vz.translate(0, y + .45 * k, z + .02 * k); put('pit', vz); } },
+    // flat plate from a side-view outline [[s, y], ...], used for pylons, strakes and blade antennas
+    plate(poly, th, x, o = {}) { const sh = new THREE.Shape(); poly.forEach(([s, y], i) => i ? sh.lineTo(s - off, y) : sh.moveTo(s - off, y)); const g = new THREE.ExtrudeGeometry(sh, { depth: th, bevelEnabled: false }); g.translate(0, 0, -th / 2); g.rotateY(-Math.PI / 2); g.translate(x, 0, 0); put(o.m || 'body', g, o.mir !== false); },
+    box(m, w, h, d, x, y, s, mir) { const g = new THREE.BoxGeometry(w, h, d); g.translate(x, y, s - off); put(m, g, mir); },
+    cyl(m, r0, r1, l, x, y, s, mir, seg = 12) { const g = new THREE.CylinderGeometry(r1, r0, l, seg); g.rotateX(Math.PI / 2); g.translate(x, y, s - off); put(m, g, mir); }, // r0 front, r1 rear
+    ball(m, r, x, y, s, mir, sz = 1) { const g = new THREE.SphereGeometry(r, 14, 10); g.scale(1, 1, sz); g.translate(x, y, s - off); put(m, g, mir); },
+    // door outlines, drawn as thin dark seams on the skin
+    door(x0, x1, s0, s1, y, mir) { const w = .018; K.box('seam', x1 - x0, w, w, (x0 + x1) / 2, y, s0, mir); K.box('seam', x1 - x0, w, w, (x0 + x1) / 2, y, s1, mir); K.box('seam', w, w, s1 - s0, x0, y, (s0 + s1) / 2, mir); K.box('seam', w, w, s1 - s0, x1, y, (s0 + s1) / 2, mir); },
+    // weapon station: swept pylon plus launch rail; the missile itself is a separate mesh
+    station(x, yw, s, drop = .42) { K.plate([[s - 1.1, yw], [s + .9, yw], [s + .75, yw - drop], [s - .75, yw - drop]], .1, x); K.box('dark', .11, .09, 2.3, x, yw - drop - .03, s, true); B.pylons.push([x, yw - drop - .2, s - off]); },
+    nav(x, y, s) { const g = new THREE.SphereGeometry(.07, 8, 6); g.translate(x, y, s - off); put('navR', g); parts.navR[parts.navR.length - 1].mir = true; const h = g.clone(); put('navG', h); },
+    white(x, y, s, mir) { const g = new THREE.SphereGeometry(.06, 8, 6); g.translate(x, y, s - off); put('navW', g, mir); },
+    strip(x, y, s, l, h = .07) { K.box('form', .015, h, l, x, y, s, true); },
+    nozzle(o) { B.nozzles.push(Object.assign({}, o, { z: o.s - off })); },
+    done() { B.geo = {}; for (const k in parts) B.geo[k] = mergeHull(parts[k]); return B; }
+  };
+  return K;
+}
+const UP_ = new V3(0, 1, 0);
 const AF = {
-  // F-22 Raptor: chined diamond fuselage, caret intakes, 42° trapezoid wing, canted twin tails, 2-D vectoring nozzles
-  std: { len: 18.9, body: [...ogive(-9.5, -5.6, .95, .55, { e: 1.45, top: .95, bot: .55 }), { z: -4.4, w: 1.2, h: .7, e: 1.55, top: 1.05, bot: .6, y: .05 },
-      { z: -2.6, w: 1.85, h: .74, e: 1.9, top: 1, bot: .75 }, { z: -.4, w: 2.15, h: .78, e: 2.2, bot: .8 }, { z: 2.6, w: 2.1, h: .74, e: 2.4, bot: .8 }, { z: 5.6, w: 1.85, h: .66, e: 2.6 }, { z: 8.0, w: 1.5, h: .55, e: 3 }, { z: 9.2, w: 1.35, h: .48, e: 3.2 }],
-    canopy: { z0: -6.6, z1: -2.2, w: .44, h: .5, y: .42, gold: true }, intake: { z0: -3.8, z1: 1.2, x: 1.42, y: -.12, w: .5, h: .62, e: 4, caret: true },
-    wing: { rt: [1.95, .02, -2.6, 5.0], tp: [6.9, .14, 3.6, 4.6], t: .045, hinge: .24 }, stab: { rt: [1.2, 0, 6.0, 9.2], tp: [4.5, 0, 8.3, 9.35], piv: [1.8, 0, 7.8] },
-    fins: [{ x: 1.45, y: .42, rt: [0, 4.1, 8.4], tp: [2.9, 6.9, 8.75], cant: .48 }], nozzle: { x: .62, z: 9.2, r: .5, flat: true }, pylons: [[6.2, -.3, 2.6], [3.4, -.45, 1.6]], gun: [1.7, .45, -1.4] },
-  // Eurofighter Typhoon: chin intake, canards, cranked delta, single fin
-  delta: { len: 15.96, body: [...ogive(-8.2, -5.6, .64, .6), { z: -4.0, w: .82, h: .76, y: .05 }, { z: -2.0, w: 1.0, h: .82 }, { z: .5, w: 1.1, h: .8 },
-      { z: 3.5, w: 1.15, h: .72, e: 2.2 }, { z: 6.4, w: 1.05, h: .6, e: 2.4 }, { z: 7.7, w: .95, h: .52, e: 2.6 }],
-    canopy: { z0: -5.6, z1: -1.8, w: .4, h: .48, y: .55, frame: true }, intake: { z0: -3.6, z1: 1.0, x: 0, y: -.9, w: .78, h: .4, e: 4, chin: true },
-    wing: { rt: [1.0, -.1, -1.6, 5.9], tp: [5.5, .05, 4.1, 5.9], t: .04, hinge: .2 }, canard: { rt: [.7, .25, -5.6, -4.4], tp: [2.6, .3, -4.6, -4.2], piv: [.9, .25, -5.0] },
-    finC: { rt: [0, 3.4, 7.6], tp: [3.6, 6.6, 7.8], y: .6 }, nozzle: { x: .5, z: 7.7, r: .48 }, pylons: [[5.2, -.25, 3.6], [3.2, -.45, 2.0]], gun: [1.0, .1, -2.6], pods: true, probe: true },
-  // F-15E Strike Eagle: wide flat body, box intakes, two-seat canopy, big clipped wing, upright twin tails, conformal tanks
-  heavy: { len: 19.4, body: [...ogive(-9.7, -6.4, .85, .76), { z: -4.2, w: 1.05, h: .9, y: .1 }, { z: -2.0, w: 2.25, h: .8, e: 2.6, bot: .8 }, { z: 1.0, w: 2.45, h: .78, e: 2.8 },
-      { z: 4.5, w: 2.35, h: .72, e: 3 }, { z: 7.6, w: 2.05, h: .62, e: 3 }, { z: 9.4, w: 1.85, h: .55, e: 3 }],
-    canopy: { z0: -6.6, z1: -1.4, w: .5, h: .58, y: .66, frame: true }, intake: { z0: -4.6, z1: 2.0, x: 1.8, y: -.12, w: .7, h: .88, e: 5 },
-    wing: { rt: [2.2, .1, -3.0, 4.9], tp: [6.6, .05, 2.2, 4.1], t: .05, hinge: .2 }, stab: { rt: [1.4, 0, 6.5, 9.3], tp: [4.6, 0, 8.6, 9.7], piv: [2.2, 0, 8.0] },
-    fins: [{ x: 1.6, y: .5, rt: [0, 4.6, 8.8], tp: [3.3, 7.3, 8.8], cant: .03 }], cft: true, nozzle: { x: .78, z: 9.4, r: .56 }, pylons: [[5.5, -.35, 2.6], [3.4, -.5, 1.8]], gun: [2.1, .55, -1.6] },
-  // Su-47 Berkut: forward-swept wing, canards, long tail booms past the nozzles
-  fsw: { len: 22.6, body: [...ogive(-10.4, -6.8, .84, .72), { z: -4.6, w: 1.0, h: .8, y: .08 }, { z: -2.2, w: 1.75, h: .78, e: 2.3 }, { z: 1.5, w: 2.1, h: .76, e: 2.5 },
-      { z: 5.0, w: 1.9, h: .66, e: 2.6 }, { z: 8.4, w: 1.6, h: .56, e: 2.8 }, { z: 9.4, w: 1.45, h: .5, e: 3 }],
-    canopy: { z0: -6.9, z1: -2.6, w: .44, h: .5, y: .62, frame: true }, intake: { z0: -3.6, z1: 2.0, x: 1.45, y: -.2, w: .55, h: .7, e: 4 },
-    wing: { rt: [1.8, .05, .2, 6.0], tp: [8.3, .25, -2.2, -.9], t: .045, hinge: .22 }, canard: { rt: [1.2, .2, -5.4, -3.8], tp: [3.2, .25, -4.4, -3.7], piv: [1.4, .2, -4.6] },
-    stab: { rt: [1.6, -.1, 8.8, 11.2], tp: [3.9, -.1, 10.4, 11.5], piv: [2.2, -.1, 10.0] }, booms: true,
-    fins: [{ x: 1.3, y: .45, rt: [0, 5.6, 9.4], tp: [3.0, 8.2, 9.6], cant: .18 }], nozzle: { x: .72, z: 9.4, r: .52 }, pylons: [[6.6, -.2, -.4], [3.6, -.4, 2.2]], gun: [1.6, .4, -2.4] },
-  // Su-27 Flanker (enemy line fighters): big LERX, separated engine nacelles, twin fins on the nacelles
-  classic: { len: 21.9, body: [...ogive(-10.3, -6.4, .8, .74), { z: -4.4, w: .95, h: .8, y: .12 }, { z: -2.0, w: 1.15, h: .74, y: .15 }, { z: 1.5, w: 1.15, h: .66, y: .2 },
-      { z: 5.0, w: .9, h: .5, y: .22 }, { z: 9.6, w: .45, h: .35, y: .22 }, { z: 11.2, w: .2, h: .2, y: .22 }],
-    canopy: { z0: -6.9, z1: -2.6, w: .42, h: .52, y: .6, frame: true }, nacelles: { x: 1.05, y: -.35, z0: -3.8, z1: 8.6, w: .62, h: .66 },
-    lerx: true, wing: { rt: [1.7, -.05, -1.0, 4.9], tp: [7.4, 0, 3.2, 4.1], t: .045, hinge: .22 }, stab: { rt: [1.6, -.2, 6.8, 9.6], tp: [4.4, -.2, 8.8, 9.9], piv: [2.2, -.2, 8.4] },
-    fins: [{ x: 1.25, y: .2, rt: [0, 5.2, 8.9], tp: [3.6, 7.8, 9.2], cant: .06 }], nozzle: { x: 1.05, y: -.35, z: 8.6, r: .55 }, pylons: [[6.6, -.3, 2.6], [3.6, -.6, 1.6]], gun: [1.3, .5, -2.6] },
-  // A-10C Thunderbolt II: straight thick wing, two TF34 fans pod-mounted high on the rear fuselage, twin fins on the tailplane tips, 30mm GAU-8 in the nose, huge bubble canopy
-  a10: { len: 16.3, body: [...ogive(-8.15, -6.3, .62, .56, { e: 2.3 }), { z: -4.9, w: .8, h: .74, y: .02, e: 2.2 }, { z: -2.9, w: .86, h: .8, y: .08, e: 2.3 }, { z: -.4, w: .9, h: .8, y: .1, e: 2.4 },
-      { z: 2.0, w: .84, h: .74, y: .14, e: 2.5 }, { z: 4.6, w: .68, h: .58, y: .28, e: 2.6 }, { z: 7.0, w: .42, h: .4, y: .5, e: 2.6 }, { z: 8.15, w: .22, h: .24, y: .62 }],
-    canopy: { z0: -5.7, z1: -1.9, w: .64, h: .7, y: .78, frame: true }, nacelles: { x: 1.62, y: .92, z0: .4, z1: 7.0, w: .72, h: .72 },
-    wing: { rt: [.9, -.05, -1.7, 2.5], tp: [8.75, .5, -.4, 1.9], t: .1, hinge: .3 }, stab: { rt: [.5, .72, 6.0, 8.0], tp: [3.0, .72, 6.3, 7.6], piv: [1.2, .72, 7.2] },
-    fins: [{ x: 2.9, y: .72, rt: [0, 6.0, 8.0], tp: [2.6, 6.5, 7.7], cant: 0 }], nozzle: { x: 1.62, y: .92, z: 7.0, r: .5 }, pylons: [[6.2, -.2, .2], [3.4, -.35, -.4]], gun: [-.28, -.3, -8.3], gunDecor: true }
+  // F-22A Raptor — 18.92 m long, 13.56 m span. Chined nose, raked caret intakes, 42 deg wing with forward-swept trailing edge, 27 deg canted fins, 2-D nozzles
+  std: { off: 9.46, belly: -.72, armW: 2.1, gun: [1.5, .62, -2.2], brake: [.78, 1.2], gear: { n: [4.6, -.6], m: [1.62, -.66, 11.2] }, stealth: 1, soot: 6.4,
+    build(K) {
+      K.hull([[0, .015, .015, .015, -.1], [.35, .17, .11, .11, -.095, 1.75, 1.9], [1.1, .42, .26, .25, -.07, 1.6, 1.8], [2.2, .7, .42, .4, -.03, 1.5, 1.75], [3.6, .94, .56, .56, .02, 1.5, 1.75], [5.0, 1.08, .64, .68, .04, 1.55, 1.9], [6.6, 1.16, .7, .74, .05, 1.7, 2.6], [8.6, 1.2, .72, .76, .05, 1.9, 3.4], [10.5, 1.0, .7, .7, .05, 2, 4]], { n: 48 });
+      K.intake([[5.25, .47, .42, .74, 0, 6, 5, 1.62, .3, -.42], [6.3, .52, .47, .76, .01, 5, 5, 1.63, .24, -.2], [8.0, .56, .52, .78, .03, 4, 5, 1.6, .12, 0], [10.2, .5, .5, .74, .04, 3, 5, 1.55, .05, 0]]);
+      K.hull([[6.4, 1.35, .3, .5, .05, 2, 5], [7.8, 2.0, .56, .77, .05, 2.2, 5.5], [10, 2.16, .66, .78, .05, 2.3, 6], [12.6, 2.12, .62, .72, .05, 2.5, 6], [14.8, 1.86, .52, .52, .03, 2.8, 5], [16.35, 1.46, .4, .38, 0, 3.6, 4]], { cap: true, n: 48 });
+      K.hull([[12.2, .1, .1, .1, .02, 2, 2, 1.95], [13.6, .36, .3, .34, .02, 2.4, 2.4, 1.95], [15.8, .36, .26, .3, .02, 2.4, 2.4, 1.95], [17.2, .22, .14, .16, .02, 2, 2, 1.93], [18.0, .04, .03, .03, .02, 2, 2, 1.9]], { mir: true, n: 24 });
+      K.hull([[6.5, .4, .32, .1, .52], [7.4, .46, .44, .1, .5], [9.5, .52, .34, .1, .46], [12, .5, .24, .1, .42], [14.5, .3, .12, .1, .38]], { n: 28 });
+      K.canopy([[3.1, .06, .02, .12, .42], [3.6, .3, .26, .12, .42], [4.3, .45, .56, .12, .43], [5.0, .5, .7, .12, .44], [5.8, .48, .66, .12, .45], [6.6, .4, .48, .12, .47], [7.5, .2, .3, .12, .5]], { frames: [6.55], seats: [5.0], fw: .1 });
+      K.wing([[1.95, .1, 6.95, 14.05, .058], [6.45, -.1, 10.95, 12.7, .045], [6.78, -.12, 11.5, 12.55, .03]], { flap: [2.25, 4.75, .77], ail: [4.8, 6.35, .72], tag: 'edge' });
+      K.panel([[1.0, .12, 5.2, 9, .02], [1.95, .1, 6.95, 9.5, .05]], { tag: 'edge' }); // chine running into the wing root
+      K.stab([[1.98, .02, 14.35, 17.4, .05], [2.75, .02, 15.04, 18.75, .045], [4.42, .02, 16.55, 18.15, .035]], [2.0, .02, 16.4], { tag: 'edge' });
+      K.fin({ x: 1.72, y: .3, cant: .47, st: [[0, 0, 11.5, 15.9, .05], [2.55, 0, 12.6, 14.95, .045], [2.95, 0, 13.15, 14.75, .03]], rud: [.45, 2.35, .7] });
+      K.door(.06, .62, 7.8, 12.0, -.735, true); K.door(1.98, 2.0, 7.6, 10.4, -.3, true); K.door(1.0, 1.7, 9.9, 12.4, -.735, true);
+      K.nav(6.7, -.1, 12); K.white(1.72 + 1.32, 2.92, 14.7, true); K.strip(1.03, .1, 4.4, .7); K.strip(2.33, .05, 15.3, .8);
+      K.station(5.1, -.1, 11.4, .36); K.station(3.3, 0, 10.7, .4); K.nozzle({ x: .66, y: 0, s: 16.2, r: .5, flat: true, len: 1.35 });
+    } },
+  // Eurofighter Typhoon — 15.96 m, 10.95 m span. Cranked chin intake, 53 deg delta, all-moving anhedral canards, wingtip DASS pods
+  delta: { off: 8, belly: -.78, armW: 1.12, gun: [1.02, .15, -2.6], brake: [.78, .6], gear: { n: [5.6, -1.2], m: [1.75, -.38, 9.4], LM: 1.7, LN: 1.0 }, soot: 6,
+    build(K) {
+      K.hull([[0, .02, .02, .02, -.14], [.4, .17, .17, .17, -.13], [1.2, .38, .38, .37, -.09], [2.2, .54, .54, .52, -.04], [3.4, .63, .64, .6, .02], [5.0, .74, .74, .64, .06, 2.1, 2.6], [6.6, .95, .78, .74, .06, 2.2, 3.4], [9.2, 1.1, .8, .84, .05, 2.4, 4], [12, 1.12, .74, .76, .05, 2.6, 4], [14.2, 1.03, .6, .58, .05, 2.8, 3], [15.1, .96, .48, .48, .05, 3, 3]], { n: 48, cap: true });
+      K.intake([[5.0, .84, .2, .46, -.98, 6, 2.7, 0, 0, -.5], [6.2, .88, .3, .46, -.92, 6, 2.8, 0, 0, -.2], [8.2, .92, .4, .4, -.72, 5, 3], [10.6, .9, .4, .26, -.52, 4, 3], [12.4, .7, .3, .2, -.4, 3, 3]], { mir: false, n: 48 });
+      K.box('dark', .05, .62, 1.0, 0, -1.08, 5.65); K.box('body', 1.35, .05, 1.3, 0, -.72, 5.3);
+      K.hull([[6.0, .3, .42, .1, .5], [7.4, .4, .5, .1, .5], [10, .36, .42, .1, .46], [13, .24, .3, .1, .4], [15.0, .1, .16, .1, .35]], { n: 28 });
+      K.canopy([[2.75, .05, .02, .12, .5], [3.2, .27, .3, .12, .5], [3.9, .42, .64, .12, .52], [4.7, .46, .76, .12, .54], [5.6, .42, .62, .12, .55], [6.5, .28, .4, .12, .56], [7.1, .1, .2, .1, .6]], { frames: [3.55, 6.1], seats: [4.7] });
+      K.wing([[.95, -.16, 5.95, 14.3, .05], [5.15, -.1, 11.5, 13.95, .04], [5.34, -.1, 11.85, 13.95, .035]], { flap: [1.15, 3.1, .84], ail: [3.14, 5.05, .8] });
+      K.hull([[10.9, .02, .02, .02, -.1, 2, 2, 5.42], [11.4, .12, .12, .12, -.1, 2, 2, 5.42], [13.9, .13, .13, .13, -.1, 2, 2, 5.42], [14.5, .06, .06, .06, -.1, 2, 2, 5.42]], { mir: true, n: 16 }); K.ball('dark', .1, 5.42, -.1, 14.5, true, 1.4);
+      K.stab([[.6, .22, 3.55, 5.0, .06], [1.95, -.12, 4.75, 5.35, .05], [2.08, -.15, 5.0, 5.35, .04]], [.7, .2, 4.4], { canard: true });
+      K.fin({ y: .72, mir: false, st: [[0, 0, 8.7, 14.3, .05], [.5, 0, 9.75, 14.35, .05], [2.95, 0, 12.75, 14.5, .045], [3.15, 0, 13.15, 14.5, .035]], rud: [.45, 2.7, .76] });
+      K.hull([[8.2, .13, .1, .1, .98], [8.8, .18, .24, .1, .96], [10.4, .12, .2, .1, .96], [11.6, .04, .04, .1, .95]], { n: 18 }); // heat-exchanger intake at the fin root
+      K.ball('glass', .15, -.26, .58, 2.55); K.cyl('body', .13, .17, .5, -.26, .54, 2.85); K.cyl('metal', .012, .02, .5, 0, -.14, -.22);
+      K.cyl('metal', .045, .05, 1.5, .52, .52, 3.4); K.door(.2, .8, 8.2, 10.2, -.8, true); K.nav(5.42, .05, 12.6); K.white(0, 3.88, 14.5); K.strip(.68, .15, 3.1, .6); K.strip(1.13, .1, 13.2, .7);
+      K.station(4.2, -.12, 11.3, .4); K.station(2.9, -.14, 9.9, .44); K.nozzle({ x: .5, y: .03, s: 15.0, r: .44, len: .98 });
+    } },
+  // F-15E Strike Eagle — 19.43 m, 13.05 m span. Raked two-dimensional intakes, twin-seat bubble, conformal tanks, raked wing tips, dog-tooth stabilators
+  heavy: { off: 9.7, belly: -.82, armW: 2.2, gun: [2.15, .55, -1.6], brake: [.82, 0], gear: { n: [5.2, -.7], m: [1.5, -.72, 11.4], LM: 1.5 }, soot: 6.6,
+    build(K) {
+      K.hull([[0, .02, .02, .02, -.24], [.4, .2, .2, .2, -.22], [1.3, .48, .47, .47, -.15], [2.4, .67, .65, .64, -.06], [3.6, .76, .76, .74, .02], [5.0, .82, .84, .8, .08], [6.8, .88, .86, .86, .1, 2.2, 2.8], [9, .95, .82, .86, .1, 2.4, 3.4], [11, .9, .7, .8, .1, 2.6, 4]], { n: 48 });
+      K.intake([[6.0, .45, .72, .9, .12, 8, 8, 1.62, 0, -.42], [7.4, .48, .74, .92, .1, 7, 7, 1.62, 0, -.1], [9.4, .52, .66, .88, .08, 5, 6, 1.62], [12, .45, .5, .7, .08, 4, 5, 1.55]], { lip: .035 });
+      K.hull([[7.4, 1.5, .4, .6, .1, 5, 6], [8.8, 2.02, .66, .9, .08, 4, 6], [11, 2.04, .62, .86, .08, 4, 6], [13.6, 1.94, .54, .72, .08, 4, 5], [16, 1.7, .44, .52, .06, 4, 4], [17.1, 1.52, .4, .44, .05, 4, 3.6]], { cap: true, n: 48 });
+      K.hull([[8.6, .06, .06, .06, -.2, 2, 2, 2.2], [9.6, .4, .5, .52, -.2, 2.6, 2.6, 2.28], [11.5, .46, .54, .6, -.2, 2.8, 2.8, 2.3], [14, .42, .46, .5, -.16, 2.6, 2.6, 2.25], [16, .06, .06, .06, -.1, 2, 2, 2.1]], { mir: true, n: 28 });
+      K.hull([[13, .08, .08, .08, .12, 2, 2, 2.05], [14.6, .3, .26, .28, .1, 2.6, 2.6, 2.05], [17.4, .28, .22, .24, .1, 2.6, 2.6, 2.08], [19.0, .16, .12, .12, .1, 2.4, 2.4, 2.1]], { mir: true, cap: 'body', n: 22 });
+      K.hull([[8.0, .42, .5, .1, .7], [9.6, .5, .42, .1, .66], [12, .46, .26, .1, .6], [15.5, .3, .12, .1, .5]], { n: 28 });
+      K.canopy([[3.3, .06, .02, .14, .58], [3.8, .33, .32, .14, .6], [4.6, .5, .72, .14, .62], [5.6, .56, .9, .14, .64], [6.7, .55, .88, .14, .66], [7.8, .46, .68, .14, .68], [8.8, .24, .42, .14, .72]], { frames: [4.15, 6.2], seats: [5.0, 6.75] });
+      K.wing([[1.9, .52, 7.5, 14.1, .062], [5.35, .42, 11.0, 13.75, .046], [6.52, .38, 12.95, 13.82, .035]], { flap: [2.1, 3.9, .79], ail: [3.95, 5.7, .78] });
+      K.panel([[1.55, .56, 6.9, 10, .03], [1.95, .52, 7.55, 10, .05]]);
+      K.stab([[2.2, .1, 15.4, 18.45, .05], [3.15, .1, 16.5, 18.85, .045], [3.2, .1, 16.15, 18.87, .045], [4.32, .1, 17.5, 19.35, .035]], [2.25, .1, 17.0]);
+      K.fin({ x: 2.02, y: .28, st: [[0, 0, 13.4, 17.5, .05], [3.1, 0, 16.1, 17.55, .04]], rud: [.5, 1.75, .7] });
+      K.cyl('dark', .05, .09, 1.1, 2.02, 3.42, 16.9, true); K.ball('dark', .09, 2.02, 3.42, 17.45, true, 1.4); 
+      K.cyl('body', .17, .17, 1.9, 1.62, -1.12, 8.2, true, 14); K.ball('dark', .17, 1.62, -1.12, 7.2, true); K.cyl('metal', .015, .02, .4, .8, -.1, 2.0, true);
+      K.nav(6.48, .4, 13.4); K.white(2.02, 3.5, 17.6, true); K.strip(.8, .1, 3.9, .7); K.strip(2.36, .1, 17.6, .8);
+      K.station(5.0, .4, 12.1, .4); K.station(3.4, .46, 11, .62); K.nozzle({ x: .74, y: .04, s: 17.0, r: .54, len: 1.3 });
+    } },
+  // Su-47 Berkut — 22.6 m. Forward-swept wing with swept-back glove, canards on the leading-edge extension, unequal tail stings
+  fsw: { off: 10.8, belly: -.8, armW: 2.1, gun: [1.35, .5, -3.4], brake: [.8, .4], gear: { n: [6.4, -.72], m: [1.6, -.8, 13.2], LN: 1.7, LM: 1.6 }, soot: 7.6,
+    build(K) {
+      K.hull([[0, .02, .02, .02, -.4], [.45, .2, .19, .19, -.38], [1.5, .48, .46, .45, -.29], [2.9, .68, .65, .61, -.16], [4.5, .8, .78, .7, -.02], [6.2, .92, .86, .78, .08], [8.4, 1.2, .82, .76, .12, 2.1, 2.6], [11.5, 1.35, .7, .62, .12, 2.3, 3], [15, 1.1, .52, .46, .12, 2.4, 3], [18, .55, .32, .3, .1], [20, .16, .14, .14, .08]], { n: 48 });
+      K.hull([[7.0, 1.2, .14, .2, .1, 2, 3], [9.2, 2.1, .38, .46, .08, 1.9, 4], [12.5, 2.35, .44, .5, .05, 2, 4], [16, 2.2, .42, .46, .05, 2.4, 4], [18.6, 1.75, .36, .36, .04, 3, 4]], { cap: true, n: 48 });
+      K.intake([[7.9, .5, .36, .62, -.34, 5, 6, 1.42, 0, -.4], [9.4, .56, .46, .66, -.3, 5, 6, 1.42, 0, -.1], [13, .62, .56, .66, -.2, 4, 5, 1.35], [17, .6, .56, .58, -.05, 2.6, 3, 1.1], [19.0, .54, .52, .52, .02, 2, 2, 1.02]]);
+      K.hull([[14.5, .08, .08, .08, .08, 2, 2, 2.0], [16.5, .32, .28, .28, .06, 2.2, 2.2, 2.0], [19.6, .34, .28, .28, .04, 2.2, 2.2, 2.0], [21.4, .2, .18, .18, .02, 2, 2, 2.0], [22.0, .03, .03, .03, .02, 2, 2, 2.0]], { mir: true, n: 22 });
+      K.hull([[7.4, .4, .5, .1, .56], [9, .48, .5, .1, .56], [12, .44, .4, .1, .5], [16, .3, .26, .1, .4], [19, .12, .12, .1, .26]], { n: 28 });
+      K.canopy([[3.8, .06, .02, .12, .5], [4.3, .28, .3, .12, .52], [5.1, .43, .66, .12, .55], [5.9, .47, .8, .12, .58], [6.8, .43, .7, .12, .6], [7.8, .28, .46, .12, .62], [8.5, .1, .28, .1, .64]], { frames: [4.75, 7.2], seats: [5.95] });
+      K.panel([[.95, .16, 5.7, 12, .012], [1.5, .15, 7.6, 12, .02], [2.0, .13, 8.6, 12, .03]]);
+      K.wing([[1.9, .12, 8.5, 17.5, .045], [2.95, .13, 11.35, 16.85, .05], [7.9, .24, 9.5, 12.25, .045], [8.32, .25, 9.65, 11.75, .035]], { flap: [2.1, 4.6, .82], ail: [4.65, 7.8, .77] });
+      K.stab([[1.45, .2, 6.35, 8.5, .05], [3.0, .2, 7.7, 8.75, .045], [3.2, .2, 8.1, 8.75, .035]], [1.5, .2, 7.7], { canard: true });
+      K.panel([[2.1, .04, 17.7, 20.6, .045], [3.9, .04, 20.0, 21.25, .035]]);
+      K.fin({ x: 1.95, y: .25, cant: .1, st: [[0, 0, 14.1, 18.7, .05], [2.95, 0, 17.0, 19.0, .04], [3.1, 0, 17.4, 19.0, .03]], rud: [.5, 2.3, .72] });
+      K.plate([[17.6, -.12], [19.6, -.12], [19.5, -.8], [18.7, -.8]], .06, 1.95); K.ball('glass', .15, 0, .55, 3.4); K.cyl('body', .12, .15, .5, 0, .5, 3.7); K.cyl('metal', .012, .025, .8, 0, -.4, -.35);
+      K.nav(8.2, .28, 10.8); K.white(2.24, 3.36, 18.9, true); K.strip(.8, .05, 4.8, .7); K.station(6.6, .2, 11.2, .4); K.station(4.4, .16, 13, .46); K.nozzle({ x: 1.02, y: .02, s: 18.9, r: .54, len: 1.2 });
+    } },
+  // Su-27 Flanker — 21.9 m, 14.7 m span. Drooped nose, blended body, ogival LERX, separate underslung engine nacelles, tail sting, ventral fins
+  classic: { off: 10.6, belly: -.3, armW: 1.2, gun: [1.0, .45, -4.6], brake: [.85, -.6], gear: { n: [6.3, -.62], m: [1.75, -.9, 11.8], LN: 1.75, LM: 1.45 }, soot: 7,
+    build(K) {
+      K.hull([[0, .02, .02, .02, -.48], [.45, .2, .19, .19, -.46], [1.5, .48, .46, .45, -.36], [2.9, .68, .66, .62, -.2], [4.4, .78, .78, .72, -.03], [6.0, .86, .86, .78, .08], [8, 1.0, .82, .66, .15, 2, 2.4], [10.5, 1.15, .7, .44, .17, 2, 3], [13.5, 1.1, .54, .34, .16, 2, 3], [16.5, .62, .38, .3, .12], [18.6, .4, .3, .28, .08], [20.6, .32, .24, .24, .05], [21.3, .14, .12, .12, .04]], { n: 48, cap: true });
+      K.hull([[7.0, 1.0, .08, .1, .13, 1.7, 2.4], [9.2, 2.0, .24, .24, .1, 1.7, 2.6], [12, 2.4, .3, .3, .08, 1.9, 3], [15.5, 2.35, .28, .3, .06, 2.2, 3], [18.2, 1.95, .24, .26, .04, 2.6, 3]], { cap: true, n: 48 });
+      K.intake([[7.9, .47, .42, .72, -.5, 6, 7, 1.32, 0, -.42], [9.4, .54, .5, .72, -.48, 5, 7, 1.32, 0, -.1], [12.5, .6, .56, .66, -.42, 4, 5, 1.32], [16, .6, .58, .6, -.28, 2.6, 2.8, 1.28], [18.5, .55, .54, .54, -.2, 2, 2, 1.25]]);
+      K.hull([[12.6, .08, .08, .08, .08, 2, 2, 2.22], [14.4, .27, .24, .24, .06, 2.4, 2.4, 2.24], [18, .27, .22, .22, .02, 2.4, 2.4, 2.26], [19.6, .06, .06, .06, 0, 2, 2, 2.26]], { mir: true, n: 20 });
+      K.hull([[7.4, .4, .52, .1, .55], [9, .5, .52, .1, .56], [11.5, .46, .42, .1, .5], [15, .3, .24, .1, .42], [18, .16, .12, .1, .28]], { n: 28 });
+      K.canopy([[3.7, .06, .02, .12, .5], [4.2, .28, .3, .12, .52], [5.0, .44, .68, .12, .55], [5.8, .48, .82, .12, .58], [6.7, .44, .72, .12, .6], [7.7, .28, .48, .12, .62], [8.4, .1, .28, .1, .64]], { frames: [4.65, 7.1], seats: [5.85] });
+      K.panel([[.85, .15, 5.6, 11, .008], [1.15, .15, 6.9, 11, .014], [1.6, .14, 8.4, 11, .022], [2.1, .12, 9.55, 11.5, .03]]);
+      K.wing([[1.95, .12, 9.3, 15.1, .045], [2.4, .1, 10.05, 15.15, .05], [7.15, -.02, 14.35, 16.45, .042]], { flap: [2.5, 5.1, .77], ail: [5.15, 6.95, .77] });
+      K.cyl('dark', .05, .05, 2.6, 7.25, -.02, 15.2, true, 8);
+      K.stab([[2.45, -.06, 16.4, 19.2, .045], [4.75, -.06, 18.6, 20.0, .035], [4.9, -.06, 18.95, 20.0, .03]], [2.45, -.06, 18]);
+      K.fin({ x: 2.24, y: .15, st: [[0, 0, 13.9, 17.8, .05], [3.45, 0, 16.7, 18.35, .04], [3.6, 0, 17.0, 18.3, .03]], rud: [.7, 2.5, .72] });
+      K.plate([[15.1, -.1], [17.6, -.1], [17.7, -1.15], [16.6, -1.15]], .06, 2.24);
+      K.ball('glass', .15, 0, .54, 3.3); K.cyl('body', .12, .15, .5, 0, .49, 3.6); K.cyl('metal', .012, .025, .9, 0, -.48, -.4);
+      K.nav(7.25, .08, 15.4); K.white(2.24, 3.78, 18.2, true); K.strip(.78, .02, 4.7, .7); K.station(6.0, 0, 14.4, .38); K.station(4.2, .05, 12.6, .46); K.nozzle({ x: 1.25, y: -.2, s: 18.4, r: .54, len: 1.25 });
+    } },
+  // A-10C Thunderbolt II — 16.26 m, 17.53 m span. Slab-sided hull, thick straight wing with drooped tips, high-mounted TF34 pods, tip fins, semi-recessed main wheels, GAU-8
+  a10: { off: 8.1, belly: -.72, armW: .66, gun: [-.02, -.52, -8.0], gunDecor: true, brake: [.9, -.5], gear: { n: [2.4, -.72, .28], m: [2.62, -.6, 7.6], LM: 1.25, LN: 1.2 }, soot: 4.8,
+    build(K) {
+      K.hull([[0, .12, .14, .16, -.34], [.2, .28, .3, .3, -.32], [.7, .44, .46, .46, -.26, 2.2, 2.4], [1.5, .56, .6, .6, -.16, 2.4, 2.8], [2.6, .63, .74, .7, -.04, 2.5, 3.4], [4.2, .66, .8, .74, .02, 2.6, 4], [6.5, .66, .8, .74, .03, 2.8, 4.4], [9, .64, .76, .72, .05, 2.8, 4.2], [11, .58, .66, .62, .14, 2.8, 3.6], [13, .46, .52, .48, .27, 2.6, 3], [14.8, .32, .36, .32, .4, 2.4, 2.4], [16.0, .12, .16, .14, .48]], { n: 44, cap: true });
+      K.wing([[.5, -.5, 6.1, 9.2, .17], [3.5, -.46, 6.1, 9.2, .16], [8.2, .1, 6.75, 8.85, .13], [8.62, .1, 6.95, 8.75, .11], [8.76, -.05, 7.2, 8.6, .08]], { flap: [.75, 4.9, .77], ail: [4.95, 8.05, .68] });
+      K.hull([[5.1, .04, .04, .04, -.72, 2, 2, 2.62], [5.6, .25, .22, .26, -.74, 2.4, 2.4, 2.62], [6.6, .32, .3, .34, -.76, 2.6, 2.6, 2.62], [8.4, .3, .28, .32, -.74, 2.6, 2.6, 2.62], [9.9, .05, .06, .06, -.66, 2, 2, 2.62]], { mir: true, n: 24 });
+      K.intake([[9.55, .66, .66, .66, 1.08, 2, 2, 1.5], [9.75, .73, .73, .73, 1.08, 2, 2, 1.5], [10.8, .75, .75, .75, 1.08, 2, 2, 1.5], [12.0, .66, .66, .66, 1.07, 2, 2, 1.5], [12.75, .55, .55, .55, 1.06, 2, 2, 1.5]], { deep: .5, lip: .07, cap: true });
+      K.hull([[9.9, .1, .1, .5, .85, 2, 3, .82], [10.6, .34, .14, .55, .85, 2, 3, .82], [12.4, .28, .12, .5, .85, 2, 3, .8], [13.2, .05, .04, .3, .85, 2, 3, .75]], { mir: true, n: 20 });
+      K.stab([[.1, .55, 13.6, 15.45, .11], [2.84, .55, 13.75, 15.3, .1]], [.1, .55, 14.9]);
+      K.fin({ x: 2.86, y: .55, st: [[-.62, 0, 14.0, 15.3, .07], [-.1, 0, 13.55, 15.55, .08], [1.85, 0, 13.95, 15.5, .07], [2.1, 0, 14.35, 15.4, .05]], rud: [0, 1.75, .62] });
+      K.canopy([[1.75, .08, .02, .14, .42], [2.15, .36, .4, .14, .46], [2.8, .55, .82, .14, .52], [3.5, .6, .96, .14, .56], [4.3, .56, .84, .14, .6], [5.1, .42, .52, .14, .64], [5.7, .2, .26, .14, .66]], { frames: [2.55, 4.4], seats: [3.5], fw: .08 });
+      K.hull([[4.7, .38, .4, .1, .66], [6.5, .42, .28, .1, .64], [9, .3, .12, .1, .6]], { n: 22 });
+      K.cyl('dark', .07, .07, 1.2, .5, -.62, 1.4); K.box('dark', .03, .22, .3, 0, .95, 7.4); K.cyl('body', .11, .11, .8, .72, -.5, 2.9); K.ball('glass', .1, .72, -.5, 2.45); // Pave Penny pod
+      K.nav(8.72, .06, 7.7); K.white(2.86, 2.68, 15.2, true); K.strip(.65, .1, 4.4, .5); K.station(6.2, -.2, 7.6, .4); K.station(4.4, -.42, 7.4, .4); K.nozzle({ x: 1.5, y: 1.06, s: 12.6, r: .4, len: .55, fan: true });
+    } },
+  // B-2A Spirit planform at 0.55 scale (the real one spans 52.4 m): every edge runs parallel to one of the two 33 deg leading edges
+  wing: { off: 5.9, belly: -.42, armW: 1.7, gun: [.7, .25, -4.4], gear: { n: [2.6, -.36], m: [2.6, -.36, 6.3], LN: 1.3, LM: 1.3 }, stealth: 1, soot: 3.6, fm: .5, roundel: [10.4, 1.6],
+    build(K) {
+      const f = .55, P = [[0, 0, 20.9, .13], [4.6, 3.0, 17.9, .13], [8.8, 5.72, 20.6, .1], [17.1, 11.1, 15.2, .11], [22.9, 14.87, 19.0, .09], [26.2, 17.0, 17.1, .08]].map(([x, a, b, t]) => [x * f, .05, a * f, b * f, t]);
+      K.wing([P[2], P[3], P[4]], { flap: [P[2][0] + .1, P[3][0] - .02, .8], ail: [P[3][0] + .02, P[4][0] - .05, .72], tag: 'edge', nc: 14 });
+      K.panel([P[0], P[1], P[2]], { tag: 'edge', nc: 18 }); K.panel([P[4], P[5]], { tag: 'edge' });
+      K.hull([[.12, .1, .03, .03, .04], [1.0, .75, .34, .12, .04, 2.1, 3], [2.2, 1.35, .82, .26, .04, 2.2, 3], [3.6, 1.7, 1.02, .36, .04, 2.2, 3], [5.6, 1.75, .98, .4, .04, 2.2, 3], [8, 1.35, .62, .34, .04, 2.2, 3], [10.2, .6, .2, .14, .04], [11.2, .06, .04, .04, .04]], { n: 48 });
+      K.hull([[1.55, .5, .56, 0, .06, 2.1, 3], [1.9, .78, .745, 0, .06, 2.2, 3], [2.3, 1.0, .885, 0, .06, 2.2, 3]], { m: 'glassD', n: 48 });
+      K.intake([[3.5, .72, .3, .1, .56, 2.6, 5, 2.75, 0, .35, -.4], [4.2, .8, .38, .2, .52, 2.4, 4, 2.75], [6.2, .82, .36, .2, .45, 2.4, 4, 2.75], [7.8, .7, .2, .1, .36, 2.4, 4, 2.75], [8.6, .5, .06, .06, .3, 2.4, 4, 2.75]], { deep: .9, lip: .04 });
+      K.door(.08, .75, 4.0, 7.6, -.37, true); K.nav(14.0, .06, 9.3); K.white(0, 1.08, 4.2);
+      K.station(5.6, -.1, 6.6, .25); K.station(3.9, -.18, 5.6, .25); K.nozzle({ x: 2.75, y: .36, s: 8.0, r: .36, flat: true, len: .7 });
+    } }
 };
+function blueprint(shape) { const D = AF[shape]; if (!D.bp) { const K = airKit(D.off); D.build(K); D.bp = K.done(); } return D.bp; }
 // flat panels catch the sun all at once; cap the direct highlight so a glint flashes instead of whiting out the wing
 function capGlint(sh) { sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(0.55));'); }
+// military paint: soft-edged two-tone camouflage, lighter belly, coloured fin tips, RAM edge strips and exhaust soot, all in airframe coordinates
+function paintShader(U) {
+  return sh => {
+    Object.assign(sh.uniforms, U);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aP; varying vec4 vAp; varying vec3 vNo;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vAp = aP; vNo = normal;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+      uniform vec3 camoC; uniform vec3 tailC; uniform vec4 pk; uniform float radZ; varying vec4 vAp; varying vec3 vNo;
+      float ph(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float pn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(ph(i), ph(i + vec2(1, 0)), f.x), mix(ph(i + vec2(0, 1)), ph(i + vec2(1, 1)), f.x), f.y); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      { vec3 tx = diffuseColor.rgb / max(diffuse, vec3(0.001)), col = diffuse; vec2 q = vAp.xz * vec2(0.36, 0.27) + vAp.y * 0.3 + pk.w;
+        float n = pn(q) * 0.7 + pn(q * 2.3 + 7.0) * 0.3; col = mix(col, camoC, smoothstep(0.5, 0.5 + pk.y, n) * pk.x);
+        col = mix(col, min(col * 1.22 + 0.03, vec3(1.0)), smoothstep(0.1, -0.6, vNo.y) * 0.6);
+        if (vAp.w < 0.01) col *= 1.0 - 0.16 * step(vAp.z, radZ);
+        if (vAp.w > 1.5) col = mix(col, tailC, smoothstep(0.7, 0.71, vAp.w - 2.0)); else if (vAp.w > 0.01) col = mix(col, col * 1.18 + 0.02, smoothstep(0.4, 0.6, vAp.w));
+        col *= 1.0 - 0.45 * smoothstep(pk.z - 0.4, pk.z + 2.2, vAp.z) * (0.45 + 0.55 * pn(vAp.xz * vec2(5.0, 0.7))) * step(abs(vAp.x), 2.3) * step(vAp.w, 1.5);
+        diffuseColor.rgb = col * tx; }`);
+    capGlint(sh);
+  };
+}
 // retractable landing gear: nose + two mains with bay doors. gearSet(1) = down and locked, gearSet(0) = stowed (hidden)
 const TIRE = new THREE.MeshStandardMaterial({ color: 0x141516, roughness: .9 }), HUBM = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, metalness: .7, roughness: .35 });
 function addGear(g, u, D, shape, metal, skinM) {
-  const bottom = z => { if (!D) return -.47; let b = D.body[0]; for (const S of D.body) if (Math.abs(S.z - z) < Math.abs(b.z - z)) b = S; return (b.y || 0) - b.h * (b.bot != null ? b.bot : 1); };
-  const halfW = z => { if (!D) return 3; let b = D.body[0]; for (const S of D.body) if (Math.abs(S.z - z) < Math.abs(b.z - z)) b = S; return b.w; };
-  const zN = D ? D.body[0].z + D.len * .2 : -6.5, zM = D ? (D.wing.rt[2] + D.wing.rt[3]) / 2 + .4 : 1.2;
-  const LN = 1.55, LM = 1.45, RN = .36, RM = .5;
-  const xM = D ? (D.nacelles ? D.nacelles.x : clamp(halfW(zM) * .55, .9, 2.1)) : 2.4;
-  const yN = bottom(zN) + .04, yM = (D && D.nacelles ? D.nacelles.y - D.nacelles.h : bottom(zM)) + .04;
+  const G = D.gear, LN = G.LN || 1.55, LM = G.LM || 1.45, RN = .34, RM = .48, xN = G.n[2] || 0;
+  const zN = G.n[0] - D.off, yN = G.n[1] + .02, xM = G.m[0], yM = G.m[1] + .02, zM = G.m[2] - D.off;
   const legs = [], doors = [];
   const leg = (x, y, z, L, R, twin) => {
     const root = new THREE.Group(); root.position.set(x, y, z); g.add(root); // bay origin; the leg rides up into it once folded
     const pv = new THREE.Group(); root.add(pv);
     const st = new THREE.Mesh(new THREE.CylinderGeometry(.075, .09, L, 8), metal); st.position.y = -L / 2; pv.add(st);
     const lk = new THREE.Mesh(new THREE.BoxGeometry(.05, L * .45, .16), metal); lk.position.set(0, -L * .55, .16); lk.rotation.x = .35; pv.add(lk);
-    for (const sx of twin ? [-.2, .2] : [0]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(R, R, .24, 16), TIRE); w.rotation.z = Math.PI / 2; w.position.set(sx, -L, 0); pv.add(w);
+    for (const sx of twin ? [-.2, .2] : [0]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(R, R, .24, 20), TIRE); w.rotation.z = Math.PI / 2; w.position.set(sx, -L, 0); pv.add(w);
       const hb = new THREE.Mesh(new THREE.CylinderGeometry(R * .5, R * .5, .26, 10), HUBM); hb.position.copy(w.position); hb.rotation.z = Math.PI / 2; pv.add(hb); }
     // bay: dark well + two doors in the skin colour, hinged on the outer edges, spanning the folded leg
     const bw = (twin ? .5 : .32) + R * .5, bl = L + R + .35, bz = z - bl / 2 + .2;
@@ -1025,7 +1404,7 @@ function addGear(g, u, D, shape, metal, skinM) {
       const pl = new THREE.Mesh(new THREE.BoxGeometry(bw, .035, bl), skinM || metal); pl.position.x = -sd * bw / 2; dp.add(pl); doors.push({ dp, sd }); }
     legs.push({ root, pv, lift: R + .14, well });
   };
-  leg(0, yN, zN, LN, RN, true); leg(-xM, yM, zM, LM, RM, false); leg(xM, yM, zM, LM, RM, false);
+  leg(xN, yN, zN, LN, RN, true); leg(-xM, yM, zM, LM, RM, false); leg(xM, yM, zM, LM, RM, false);
   u.gearH = -Math.min(yN - LN - RN, yM - LM - RM);
   u.gearCam = new V3(0, yN - LN * .6, zN); u.gearCamOff = D ? new V3(4.2, -3.4, -3.5) : new V3(8, -5.5, -7);
   // k: 1 = down & locked … 0 = stowed. Fold + lift happen with the doors open; the doors close last, then the leg is hidden behind them
@@ -1038,177 +1417,91 @@ function addGear(g, u, D, shape, metal, skinM) {
 const DUCT_M = new THREE.MeshStandardMaterial({ color: 0x2a2c2f, roughness: .7, metalness: .3, side: THREE.DoubleSide }), DUCT_DEEP = new THREE.MeshBasicMaterial({ color: 0x050506 }), FAN_M = new THREE.MeshStandardMaterial({ color: 0x3a3c40, metalness: .8, roughness: .35 });
 const NOZ_LINER = new THREE.MeshStandardMaterial({ color: 0x1d1a17, roughness: .9, metalness: .2, envMapIntensity: .15, side: THREE.DoubleSide });
 const TAIL_CAP = new THREE.MeshStandardMaterial({ color: 0x17191b, roughness: .85, metalness: .3, envMapIntensity: .2, side: THREE.DoubleSide });
+const JM = (() => { const s = (color, roughness, metalness, o) => new THREE.MeshStandardMaterial(Object.assign({ color, roughness, metalness, side: THREE.DoubleSide }, o)), b = c => new THREE.MeshBasicMaterial({ color: c });
+  const dark = s(0x2b2e32, .7, .3), gl = (color, opacity) => new THREE.MeshPhysicalMaterial({ color, metalness: 0, roughness: .04, transparent: true, opacity, clearcoat: 1, clearcoatRoughness: .03, envMapIntensity: 1.6, depthWrite: false });
+  return { dark, glass: gl(0x141d22, .56), gold: gl(0x5e4717, .66), slots: { dark, cap: TAIL_CAP, lip: s(0x8f959a, .45, .5), duct: s(0x55595c, .7, .1, { envMapIntensity: .25 }), deep: DUCT_DEEP, fan: FAN_M, pit: s(0x16181a, .85, .1), suit: s(0x46503a, .9, 0), helm: s(0xc9ccca, .35, .1), glassD: s(0x14191c, .12, .8, { envMapIntensity: 1.6 }),
+    seam: b(0x24272a), form: b(new THREE.Color(.55, 1.1, .6)), navR: b(new THREE.Color(5, .4, .3)), navG: b(new THREE.Color(.3, 5, .8)), navW: b(new THREE.Color(4, 4, 4)) } }; })();
 // filled superellipse matching a loft section, used to close open hull ends
 function secCap(S, n = 28) { const sh = new THREE.Shape(), e = S.e || 2; for (let k = 0; k <= n; k++) { const a = k / n * Math.PI * 2, c = Math.cos(a), s2 = Math.sin(a);
   const x = S.w * Math.sign(c) * Math.pow(Math.abs(c), 2 / e) + (S.x || 0), y = (s2 >= 0 ? S.h * (S.top ?? 1) : S.h * (S.bot ?? 1)) * Math.sign(s2) * Math.pow(Math.abs(s2), 2 / e) + (S.y || 0); k ? sh.lineTo(x, y) : sh.moveTo(x, y); }
   const g = new THREE.ShapeGeometry(sh); g.translate(0, 0, S.z); return g; }
+// nozzle petal texture: alternating "turkey feather" plates
+const PETALS = (() => { const c = document.createElement('canvas'); c.width = 256; c.height = 32; const g = c.getContext('2d'); for (let i = 0; i < 16; i++) { g.fillStyle = i % 2 ? '#8a8b8d' : '#5e5f61'; g.fillRect(i * 16, 0, 16, 32); g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(i * 16, 0, 1, 32); } g.fillStyle = 'rgba(40,30,20,.5)'; g.fillRect(0, 22, 256, 10); const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; return t; })();
+// exhaust nozzles, cached per size: convergent petal nozzle, 2-D thrust-vectoring nozzle (F-22 / B-2) or high-bypass fan exhaust (A-10)
+const NOZ_CACHE = {}, PETAL_M = new THREE.MeshStandardMaterial({ color: 0x6a6763, metalness: .75, roughness: .5, side: THREE.DoubleSide, map: PETALS }), PLATE_M = new THREE.MeshStandardMaterial({ color: 0x4d4a47, metalness: .7, roughness: .5, side: THREE.DoubleSide });
+const THROAT_M = new THREE.MeshBasicMaterial({ color: 0x0a0806, side: THREE.DoubleSide });
+function nozzleGeo(r, L, kind) {
+  const key = [r, L, kind].join(); if (NOZ_CACHE[key]) return NOZ_CACHE[key];
+  const lathe = (pts, n = 32) => { const g = new THREE.LatheGeometry(pts.map(([z, q]) => new THREE.Vector2(q, z)), n); g.rotateX(Math.PI / 2); return g; };
+  let out, inn; const list = [], q = [];
+  if (kind === 'flat') { const S = (z, w, h, v) => secN([z, w, h, h, 0, 9, 9, 0, 0, 0, v]);
+    out = skinRings([S(-.25, r * 1.24, r * .78, 0), S(L * .35, r * 1.2, r * .66, 0), S(L, r * 1.14, r * .3, r * .5)].map(s => ringPts(s, 40, 0)));
+    inn = skinRings([S(L, r * 1.1, r * .25, r * .5), S(L * .4, r * 1.1, r * .5, 0), S(.05, r * 1.0, r * .55, 0)].map(s => ringPts(s, 40, 0)));
+  } else if (kind === 'fan') { out = lathe([[-.1, r * 1.36], [L * .5, r * 1.3], [L * .75, r * 1.22]]); list.push(out, lathe([[-.2, r * .95], [L * .7, r * .9], [L * 1.5, r * .68]]), lathe([[L * .6, r * .5], [L * 1.4, r * .35], [L * 2.1, .02]], 16)); inn = lathe([[L * 1.5, r * .64], [.1, r * .8]]); }
+  else { out = lathe([[-.2, r * 1.06], [L * .22, r * 1.07], [L * .3, r * 1.03], [L * .62, r * .95], [L, r * .78]]); inn = lathe([[L, r * .755], [L * .55, r * .68], [.05, r * .84]]);
+    const ring = lathe([[L * .2, r * 1.09], [L * .27, r * 1.09]]); list.push(out, ring); for (let k = 0; k < 15; k++) { const b = new THREE.BoxGeometry(r * .07, r * .05, L * .72); b.rotateX(r * .27 / (L * .7)); b.translate(0, r * .955, L * .64); b.rotateZ(k / 15 * Math.PI * 2); list.push(b); } }
+  if (!list.length) list.push(out); q.push(inn); if (kind !== 'flat') for (const [z, k] of [[.3, .55], [.2, .3]]) { const t = new THREE.TorusGeometry(r * k, r * .035, 6, 20); t.translate(0, 0, z); q.push(t); }
+  const M = l => mergeHull(l.map(geo => ({ geo }))); return (NOZ_CACHE[key] = { out: M(list), inn: M(q), cap: kind === 'flat' ? fanCap(ringPts(secN([.06, r, r * .55, r * .55, 0, 9, 9]), 24, 0)) : new THREE.CircleGeometry(r * .84, 22), hot: new THREE.CircleGeometry(r * .62, 20) });
+}
+const TUBE_G = new THREE.CircleGeometry(.032, 10);
 function makeJet(o) {
-  const shape = AF[o.shape] ? o.shape : o.shape === 'wing' ? 'wing' : 'classic', D = AF[shape], g = new THREE.Group();
+  const shape = AF[o.shape] ? o.shape : 'classic', D = AF[shape], BPJ = blueprint(shape), g = new THREE.Group();
   const enemy = !!o.enemy, skin = enemy ? SKIN.camo : SKIN.plain;
-  const paint = (color, rough, metal) => Object.assign(new THREE.MeshPhysicalMaterial({ color, map: skin.map, normalMap: skin.nrm, normalScale: new THREE.Vector2(.45, .45), roughnessMap: skin.rough, roughness: rough, metalness: metal,
-    clearcoat: enemy ? .2 : .35, clearcoatRoughness: enemy ? .3 : .14, envMapIntensity: .7, reflectivity: .35 }), { onBeforeCompile: capGlint });
-  const paint0 = paint, lowPaint = (...a) => { const m = paint0(...a); m.side = THREE.DoubleSide; m.userData.hi = { n: m.normalMap, r: m.roughnessMap, c: m.clearcoat }; if (quality === 'low') { m.normalMap = m.roughnessMap = null; m.clearcoat = 0; m.roughness = Math.max(m.roughness, .6); } return m; };
-  const body = lowPaint(o.body, enemy ? 1.15 : 1.0, .2), dark = lowPaint(o.dark, 1.1, .2), tailM = lowPaint(o.tail, 1.0, .2);
-  const surf = body;
-  const radome = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.body).multiplyScalar(.85), metalness: .1, roughness: .7 });
-  const glass = new THREE.MeshStandardMaterial({ color: D && D.canopy && D.canopy.gold ? 0x6a5a22 : 0x18242c, metalness: .95, roughness: .06, transparent: true, opacity: .88, emissive: 0x05090c });
-  const metal = new THREE.MeshStandardMaterial({ color: 0x5a5b5e, metalness: .95, roughness: .3, envMapIntensity: 1.4, side: THREE.DoubleSide });
-  const black = new THREE.MeshBasicMaterial({ color: 0x050607 });
+  const u = { ail: {}, flap: {}, stab: {}, rud: {}, noz: [], flames: [], cores: [], diamonds: [], pylons: [], st: { p: 0, r: 0, y: 0, b: 0, f: 0 }, fm: D.fm || (D.gunDecor ? .45 : 1), elevon: shape === 'wing', canard: !!BPJ.canard, vapor: [], tailC: new THREE.Color(o.tail) };
+  const body = new THREE.MeshPhysicalMaterial({ color: o.body, map: skin.map, normalMap: skin.nrm, normalScale: new THREE.Vector2(.35, .35), roughnessMap: skin.rough, roughness: enemy ? 1.15 : 1, metalness: .15, clearcoat: enemy ? .1 : .16, clearcoatRoughness: .35, envMapIntensity: .6, reflectivity: .3, side: THREE.DoubleSide });
+  body.onBeforeCompile = paintShader({ camoC: { value: new THREE.Color(o.dark) }, tailC: { value: u.tailC }, pk: { value: new THREE.Vector4(D.stealth ? .62 : .8, D.stealth ? .1 : .05, D.soot, enemy ? 3.7 : 1.3) }, radZ: { value: D.stealth || D.gunDecor ? -99 : 2.1 - D.off } });
+  body.userData.hi = { n: body.normalMap, r: body.roughnessMap, c: body.clearcoat }; if (quality === 'low') { body.normalMap = body.roughnessMap = null; body.clearcoat = 0; }
+  const metal = new THREE.MeshStandardMaterial({ color: 0x5a5b5e, metalness: .95, roughness: .3, envMapIntensity: 1.4, side: THREE.DoubleSide }), black = THROAT_M;
   const plate = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.dark).multiplyScalar(.7), map: skin.map, normalMap: skin.nrm, metalness: .6, roughness: .45, envMapIntensity: 1.2, side: THREE.DoubleSide });
-  const u = { ail: {}, flap: {}, stab: {}, rud: {}, noz: [], flames: [], cores: [], diamonds: [], pylons: [], st: { p: 0, r: 0, y: 0, b: 0, f: 0 }, fm: 1, canard: false, vapor: [] };
-  const dummy = () => { const p = new THREE.Group(); g.add(p); return p; };
+  const dark = JM.dark, SLOT = Object.assign({ body, glass: D.stealth ? JM.gold : JM.glass, metal }, JM.slots);
   const mesh = (geo, m, parent = g) => { const x = new THREE.Mesh(geo, m); parent.add(x); return x; };
-  const box = (w, h, d, m, x, y, z, parent = g) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y, z); parent.add(b); return b; };
-  // control surface along a hinge line: geometry is moved into the hinge frame so the inner pivot deflects about the hinge
-  const hinged = (parent, rt, tp, t, m) => {
-    const geo = wingGeo(rt, tp, t, true, 4, 3), A = new V3(rt[0], rt[1], rt[2]), B = new V3(tp[0], tp[1], tp[2]), d = B.clone().sub(A).normalize(), yaw = Math.atan2(-d.z, d.x);
-    geo.translate(-A.x, -A.y, -A.z); geo.rotateY(-yaw);
-    const outer = pivot(parent, A.x, A.y, A.z); outer.rotation.y = yaw; const p = pivot(outer, 0, 0, 0); mesh(geo, m, p); return p;
-  };
-  const hingedFin = (parent, rt, tp, t, m) => { // rt/tp = [height, zHinge, zTE]
-    const geo = wingGeo([rt[0], 0, rt[1], rt[2]], [tp[0], 0, tp[1], tp[2]], t, true, 4, 3); geo.rotateZ(Math.PI / 2);
-    const A = new V3(0, rt[0], rt[1]), d = new V3(0, tp[0], tp[1]).sub(A).normalize(), q = new Q4().setFromUnitVectors(new V3(0, 1, 0), d);
-    geo.translate(-A.x, -A.y, -A.z); geo.applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(q.clone().invert()));
-    const outer = pivot(parent, A.x, A.y, A.z); outer.quaternion.copy(q); const p = pivot(outer, 0, 0, 0); mesh(geo, m, p); return p;
-  };
-  const decal = (tex, w, h, x, y, z, rx, ry, rz, parent = g) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
-    m.position.set(x, y, z); m.rotation.set(rx, ry, rz); parent.add(m); return m; };
-  const navLight = (x, y, z, col) => { const n = new THREE.Mesh(new THREE.SphereGeometry(.09, 8, 6), new THREE.MeshBasicMaterial({ color: col })); n.position.set(x, y, z); g.add(n); };
-  const engMul = o.eng === 'turbo' ? 1.12 : o.eng === 'light' ? .9 : 1;
-  // nozzle: petal ring, dark throat, hot inner glow, and a shader flame (see FLAME)
-  const nozzle = (x, y, z, r, flat) => {
-    const nz = pivot(g, x, y, z); nz.scale.setScalar(engMul);
-    if (flat) { mesh(loftGeo([{ z: 0, w: r * 1.15, h: r * .75, e: 5 }, { z: .9, w: r * 1.05, h: r * .55, e: 5 }, { z: 1.4, w: r, h: r * .45, e: 6 }], 20), metal, nz);
-      mesh(loftGeo([{ z: .05, w: r * 1.05, h: r * .66, e: 5 }, { z: .9, w: r * .96, h: r * .48, e: 5 }, { z: 1.36, w: r * .92, h: r * .39, e: 6 }], 20), NOZ_LINER, nz); }
-    else {
-      const pg = new THREE.CylinderGeometry(r * .92, r * 1.04, 1.4, 24, 1, true); pg.rotateX(-Math.PI / 2); pg.translate(0, 0, .7);
-      const pm = mesh(pg, new THREE.MeshStandardMaterial({ color: 0x5a5b5d, metalness: .85, roughness: .45, side: THREE.DoubleSide, map: PETALS }), nz);
+  const box = (w, h, d, m, x, y, z, parent = g) => { const b = mesh(new THREE.BoxGeometry(w, h, d), m, parent); b.position.set(x, y, z); return b; };
+  const dummy = () => { const p = new THREE.Group(); g.add(p); return p; };
+  for (const k in BPJ.geo) { const m = mesh(BPJ.geo[k], SLOT[k]); if (k === 'glass') m.renderOrder = 1; }
+  const decal = (tex, w, x, y, z, parent) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, w), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 })); m.position.set(x, y, z); parent.add(m); return m; };
+  const eng = o.eng === 'turbo' ? 1.1 : o.eng === 'light' ? .93 : 1, num = enemy ? DECAL.enemy : DECAL.num(o.num || '108');
+  for (const sx of [-1, 1]) {
+    const side = new THREE.Group(); side.scale.x = sx; g.add(side);
+    for (const h of BPJ.hinges) {
+      if (h.single && sx < 0) continue;
+      let par = h.single ? g : side; if (h.fin) { par = pivot(par, h.fin[0], h.fin[1], 0); par.rotation.z = -h.fin[2]; }
+      const outer = pivot(par, h.pos.x, h.pos.y, h.pos.z); if (h.q) outer.quaternion.copy(h.q); else if (h.yaw) outer.rotation.y = h.yaw;
+      const p = pivot(outer, 0, 0, 0); mesh(h.geo, body, p); u[h.name][sx] = p;
     }
-    const liner = new THREE.CylinderGeometry(r * .8, r * .78, 1.1, 20, 1, true); liner.rotateX(-Math.PI / 2); liner.translate(0, 0, .6);
-    const ln = mesh(liner, NOZ_LINER, nz); ln.scale.y = flat ? .5 : 1;
-    for (const [zz, rr] of [[.35, .55], [.2, .3]]) { const ring = new THREE.Mesh(new THREE.TorusGeometry(r * rr, r * .035, 6, 20), NOZ_LINER); ring.position.z = zz; ring.scale.y = flat ? .5 : 1; nz.add(ring); } // flame holders
-    const throat = new THREE.Mesh(flat ? secCap({ z: 0, w: r * 1.05, h: r * .66, e: 5 }) : new THREE.CircleGeometry(r * .8, 20), new THREE.MeshBasicMaterial({ color: 0x0a0806, side: THREE.DoubleSide })); throat.position.z = .08; nz.add(throat);
-    const hot = new THREE.Mesh(new THREE.CircleGeometry(r * .62, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, .55, .15), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); hot.position.z = .12; hot.scale.y = flat ? .5 : 1; nz.add(hot);
-    const fl = makeFlame(r * (flat ? 1.1 : .95), flat); fl.position.z = flat ? 1.35 : 1.3; nz.add(fl);
-    const gl = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: new THREE.Color(2.4, 1.2, .5), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); gl.position.z = 1.6; nz.add(gl); u.diamonds.push(gl);
-    u.noz.push(nz); u.flames.push(fl); u.cores.push(hot);
-  };
-  const duct = (x, y, z, w, h, e, rotZ = 0, parent = g) => {
-    const sh = new THREE.Shape(), n = 28; for (let k = 0; k <= n; k++) { const a = k / n * Math.PI * 2, c = Math.cos(a), s2 = Math.sin(a); const px = w * Math.sign(c) * Math.pow(Math.abs(c), 2 / e), py = h * Math.sign(s2) * Math.pow(Math.abs(s2), 2 / e); k ? sh.lineTo(px, py) : sh.moveTo(px, py); }
-    const dg = new THREE.Group(); dg.position.set(x, y, z); dg.rotation.z = rotZ; parent.add(dg);
-    const wall = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: .9, bevelEnabled: true, bevelThickness: .05, bevelSize: .05, bevelSegments: 2, curveSegments: 4 }), DUCT_M); wall.scale.set(.92, .92, 1); dg.add(wall); // inner duct walls
-    const inner = new THREE.Mesh(new THREE.ShapeGeometry(sh), DUCT_DEEP); inner.scale.set(.8, .8, 1); inner.position.z = .95; dg.add(inner); // compressor face, deep inside
-    const fan = new THREE.Mesh(new THREE.CircleGeometry(Math.min(w, h) * .55, 16), FAN_M); fan.position.z = .9; dg.add(fan);
-    return dg;
-  };
-  const missileAt = (x, y, z) => { const m = makeMissileMesh(); m.position.set(x, y, z); g.add(m); u.pylons.push(m); };
-
-  if (shape === 'wing') {
-    // B-2 style flying wing: blended centre body, thick inboard sections, sawtooth trailing edge
-    mesh(loftGeo([{ z: -8.6, w: .2, h: .1 }, { z: -7, w: 1.6, h: .55, top: 1, bot: .45 }, { z: -4.5, w: 2.6, h: .95, bot: .4 }, { z: -1, w: 3.0, h: 1.1, bot: .38 }, { z: 2.5, w: 2.8, h: .85, bot: .35 }, { z: 5.2, w: 2.2, h: .45, bot: .3 }, { z: 6.4, w: 1.6, h: .12, bot: .12 }], 36), body);
-    for (const [x, z] of [[-.55, -5.6], [.55, -5.6], [-.95, -5.25], [.95, -5.25]]) { const w = mesh(new THREE.PlaneGeometry(.42, .22), glass); w.position.set(x, .78, z); w.rotation.set(-1.05, x > 0 ? -.35 : .35, 0); }
-    const st = [[0, -8.2, 6.2], [2.8, -6.0, 4.6], [5.4, -3.9, 6.4], [8.0, -1.8, 4.6], [10.4, .2, 6.2], [13, 2.3, 4.4]];
-    for (const sx of [-1, 1]) {
-      const side = new THREE.Group(); side.scale.x = sx; g.add(side);
-      for (let i = 0; i < 5; i++) { const a = st[i], b = st[i + 1], ta = lerp(.13, .045, i / 5), hingeIn = i >= 3;
-        mesh(wingGeo([a[0], .12, a[1], hingeIn ? a[2] - .9 : a[2]], [b[0], .12, b[1], hingeIn ? b[2] - .9 : b[2]], ta, i === 4), body, side); }
-      u.flap[sx] = hinged(side, [8.0, .12, 3.7, 4.6], [10.4, .12, 5.3, 6.2], .05, surf);
-      u.ail[sx] = hinged(side, [10.4, .12, 5.3, 6.2], [13, .12, 3.5, 4.4], .045, surf);
-      // engine humps with serrated intakes, exhaust trenches
-      mesh(loftGeo([{ z: -4.2, w: .2, h: .04, x: 2.4, y: .5 }, { z: -2.8, w: 1.25, h: .34, x: 2.4, y: .5, bot: .05, e: 2.4 }, { z: 1.2, w: 1.35, h: .36, x: 2.4, y: .5, bot: .05, e: 2.4 }, { z: 4.8, w: 1.1, h: .08, x: 2.4, y: .45, bot: .05 }], 24), body, side);
-      const ip = box(1.6, .04, .28, black, 2.4, .8, -2.75, side); ip.rotation.x = -.5;
-      navLight(sx * 12.9, .18, 3.6, sx < 0 ? new THREE.Color(5, .4, .3) : new THREE.Color(.3, 5, .8));
-      nozzle(sx * 2.4, .66, 4.5, .42, true);
-      missileAt(sx * 4.2, -.2, 1.0); missileAt(sx * 6.6, -.15, 2.2);
-      decal(DECAL.roundel, 1.6, 1.6, sx * 9, .32, 1.2, -Math.PI / 2, 0, 0);
+    for (const v of BPJ.vapor) { const m = mesh(v, VAPOR_MAT, side); m.visible = false; u.vapor.push(m); }
+    for (const d of BPJ.decals) { if (!d.mir && sx < 0) { const fg = pivot(g, d.fin[0], d.fin[1], 0); const m = decal(num, d.size, -d.th, d.h, d.s, fg); m.rotation.y = -Math.PI / 2; continue; }
+      for (const f of d.mir ? [1, -1] : [1]) { const fg = pivot(d.mir ? side : g, d.fin[0], d.fin[1], 0); fg.rotation.z = -d.fin[2]; const m = decal(num, d.size, f * d.th, d.h, d.s, fg); m.rotation.y = f * Math.PI / 2; if (d.mir) m.scale.x = sx; } }
+    { const W = BPJ.wing, x = D.roundel ? D.roundel[0] : lerp(W[0][0], W[W.length - 1][0], .6), S = stAt(W, x), ch = S[3] - S[2], w = Math.min(D.roundel ? D.roundel[1] : 1.25, ch * .5), m = decal(enemy ? DECAL.enemy : DECAL.roundel, w, x, S[1] + S[4] * ch * .5 + .03, S[2] - D.off + ch * .42, side); m.rotation.x = -Math.PI / 2; }
+    for (const N of BPJ.nozzles) {
+      const nz = pivot(g, sx * N.x, N.y, N.z), G = nozzleGeo(N.r, N.len, N.flat ? 'flat' : N.fan ? 'fan' : 'round'); nz.scale.setScalar(eng);
+      mesh(G.out, N.flat ? PLATE_M : PETAL_M, nz); mesh(G.inn, NOZ_LINER, nz); const cap = mesh(G.cap, THROAT_M, nz); if (!N.flat) cap.position.z = .06;
+      const hot = mesh(G.hot, new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, .55, .15), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }), nz); hot.position.z = .12; if (N.flat) hot.scale.y = .6;
+      const fl = makeFlame(N.r * (N.flat ? .95 : .74), N.flat); fl.position.z = N.len - .05; if (N.flat) fl.scale.y = .32; nz.add(fl);
+      const gl = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: new THREE.Color(2.4, 1.2, .5), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); gl.position.z = N.len + .25; nz.add(gl);
+      u.noz.push(nz); u.flames.push(fl); u.cores.push(hot); u.diamonds.push(gl);
     }
-    u.stab[1] = dummy(); u.stab[-1] = dummy(); u.rud[1] = dummy(); u.rud[-1] = dummy(); u.brake = dummy(); u.fm = .5;
-    u.pylons = [u.pylons[1], u.pylons[3], u.pylons[0], u.pylons[2]];
-  } else {
-    // ---- fuselage, nose radome, canopy
-    const bodyGeo = loftGeo(D.body, 36); mesh(bodyGeo, body); mesh(secCap(D.body[D.body.length - 1]), TAIL_CAP);
-    const noseSecs = D.body.slice(0, 5); mesh(loftGeo(noseSecs.map((s, i) => Object.assign({}, s, { w: s.w * 1.01, h: s.h * 1.01, z: s.z - .001 })), 36), radome);
-    const C = D.canopy;
-    const canGeo = loftGeo([{ z: C.z0, w: .05, h: .04, y: C.y - .02 }, { z: lerp(C.z0, C.z1, .2), w: C.w * .8, h: C.h * .75, y: C.y, bot: .2 }, { z: lerp(C.z0, C.z1, .55), w: C.w, h: C.h, y: C.y, bot: .2 }, { z: C.z1, w: C.w * .7, h: C.h * .55, y: C.y, bot: .2 }, { z: C.z1 + .9, w: .1, h: .08, y: C.y }], 28);
-    mesh(canGeo, glass);
-    if (C.frame) { const fr = new THREE.TorusGeometry(C.w * .95, .035, 6, 24, Math.PI); const f1 = mesh(fr, dark); f1.position.set(0, C.y, lerp(C.z0, C.z1, .22)); f1.scale.y = C.h / C.w; }
-    // spine / dorsal fairing behind the canopy
-    mesh(loftGeo([{ z: C.z1 - .2, w: .2, h: .1, y: C.y - .05 }, { z: C.z1 + 1.2, w: C.w * .8, h: .45, y: .45, bot: .1 }, { z: D.len * .3, w: .7, h: .3, y: .5, bot: .1 }, { z: D.len * .42, w: .3, h: .1, y: .4 }], 20), body);
-    // pitot / probes / IRST
-    if (D.probe) { const pit = new THREE.CylinderGeometry(.015, .025, .6, 6); pit.rotateX(-Math.PI / 2); const pt = mesh(pit, metal); pt.position.set(0, 0, D.body[0].z - .25); }
-    if (D.probe) { const pr = new THREE.CylinderGeometry(.04, .04, 1.4, 6); pr.rotateX(-Math.PI / 2); const pm = mesh(pr, metal); pm.position.set(.55, .55, -5.2); }
-    const ir = mesh(new THREE.SphereGeometry(.13, 10, 8), glass); ir.position.set(.25, C.y - .05, C.z0 - .5);
-    for (const sx of [-1, 1]) {
-      const side = new THREE.Group(); side.scale.x = sx; g.add(side);
-      // intakes
-      if (D.intake && !D.intake.chin) { const I = D.intake;
-        mesh(loftGeo([{ z: I.z0, w: I.w, h: I.h, x: I.x, y: I.y, e: I.e }, { z: lerp(I.z0, I.z1, .5), w: I.w * .95, h: I.h * .95, x: I.x - .05, y: I.y, e: I.e }, { z: I.z1, w: I.w * .4, h: I.h * .6, x: I.x - .45, y: I.y, e: I.e }], 20), body, side);
-        duct(I.x, I.y, I.z0 + .03, I.w * .92, I.h * .92, I.e, I.caret ? .35 : 0, side); }
-      if (D.nacelles) { const N = D.nacelles;
-        mesh(loftGeo([{ z: N.z0, w: N.w * .9, h: N.h, x: N.x, y: N.y, e: 4 }, { z: N.z0 + 2.5, w: N.w, h: N.h, x: N.x, y: N.y, e: 3 }, { z: N.z1 - 2, w: N.w * .95, h: N.h * .9, x: N.x, y: N.y, e: 2.4 }, { z: N.z1, w: N.w * .85, h: N.h * .8, x: N.x, y: N.y }], 24), body, side);
-        duct(N.x, N.y, N.z0 + .03, N.w * .82, N.h * .9, 4, 0, side); }
-      if (D.cft) mesh(loftGeo([{ z: -1.5, w: .1, h: .1, x: 2.15, y: -.05 }, { z: .2, w: .42, h: .48, x: 2.25, y: -.05 }, { z: 5.0, w: .45, h: .5, x: 2.25, y: -.05 }, { z: 6.8, w: .1, h: .1, x: 2.2, y: -.05 }], 18), body, side);
-      if (D.booms) mesh(loftGeo([{ z: 4, w: .25, h: .25, x: 1.6, y: -.1 }, { z: 7, w: .42, h: .38, x: 1.6, y: -.1 }, { z: 10.6, w: .35, h: .3, x: 1.6, y: -.1 }, { z: 11.6, w: .1, h: .1, x: 1.6, y: -.1 }], 16), body, side);
-      if (D.lerx) mesh(wingGeo([.9, .25, -7.2, -1.0], [1.8, .1, -1.2, -.9], .03, false), body, side);
-      // main wing split at the hinge line, with flaperon (inboard) and aileron (outboard)
-      const W = D.wing, h = W.hinge, rtH = W.rt[3] - (W.rt[3] - W.rt[2]) * h, tpH = W.tp[3] - (W.tp[3] - W.tp[2]) * h;
-      mesh(wingGeo([W.rt[0], W.rt[1], W.rt[2], rtH], [W.tp[0], W.tp[1], W.tp[2], tpH], W.t), body, side);
-      const mid = .5, mx = lerp(W.rt[0], W.tp[0], mid), my = lerp(W.rt[1], W.tp[1], mid), mH = lerp(rtH, tpH, mid), mT = lerp(W.rt[3], W.tp[3], mid);
-      u.flap[sx] = hinged(side, [W.rt[0], W.rt[1], rtH, W.rt[3]], [mx, my, mH, mT], W.t * .7, surf);
-      u.ail[sx] = hinged(side, [mx, my, mH, mT], [W.tp[0], W.tp[1], tpH, W.tp[3]], W.t * .7, surf);
-      // wing-root vapour sheet (shown under high G)
-      const vap = new THREE.Mesh(wingGeo([W.rt[0], W.rt[1] + .12, W.rt[2] + .3, rtH], [mx, my + .1, lerp(W.rt[2], W.tp[2], mid) + .2, mH], .02, false, 6, 2), VAPOR_MAT); side.add(vap); u.vapor.push(vap);
-      // tails
-      if (D.stab) { const S = D.stab; u.stab[sx] = pivot(side, S.piv[0], S.piv[1], S.piv[2]); const sg = wingGeo(S.rt, S.tp, .04); sg.translate(-S.piv[0], -S.piv[1], -S.piv[2]); mesh(sg, body, u.stab[sx]); }
-      if (D.canard) { const S = D.canard; u.canard = true; u.stab[sx] = pivot(side, S.piv[0], S.piv[1], S.piv[2]); const sg = wingGeo(S.rt, S.tp, .04); sg.translate(-S.piv[0], -S.piv[1], -S.piv[2]); mesh(sg, body, u.stab[sx]); }
-      if (D.fins) for (const F of D.fins) {
-        const fg = pivot(side, F.x, F.y, 0); fg.rotation.z = -F.cant;
-        const hgt = F.tp[0], rh = .3; // rudder on the lower trailing edge
-        const cutR = F.rt[2] - .9, cutT = F.tp[2] - .3;
-        mesh(finGeo([F.rt[0], F.rt[1], cutR], [F.tp[0], F.tp[1], cutT], .045), tailM, fg);
-        u.rud[sx] = hingedFin(fg, [.1, cutR, F.rt[2]], [hgt * .7, lerp(cutR, cutT, .7), lerp(F.rt[2], F.tp[2], .7)], .03, tailM);
-        decal(enemy ? DECAL.enemy : DECAL.num(o.num || '108'), .9, .9, .09, hgt * .5, lerp(F.rt[1], cutT, .55), 0, Math.PI / 2, 0, fg).scale.x = sx;
-        navLight(sx * (F.x + Math.sin(F.cant) * hgt), F.y + hgt, F.tp[2], new THREE.Color(4, 4, 4));
-      }
-      decal(enemy ? DECAL.enemy : DECAL.roundel, 1.3, 1.3, lerp(W.rt[0], W.tp[0], .62), lerp(W.rt[1], W.tp[1], .62) + .14, lerp(W.rt[2], W.tp[2], .62) + 1.2, -Math.PI / 2, 0, 0, side);
-      if (D.pods) { const pg = new THREE.CylinderGeometry(.12, .12, 1.6, 8); pg.rotateX(-Math.PI / 2); const p = mesh(pg, dark, side); p.position.set(W.tp[0], W.tp[1], (W.tp[2] + W.tp[3]) / 2); }
-      // formation light strip and nav light
-      const fl = box(.04, .015, .9, new THREE.MeshBasicMaterial({ color: new THREE.Color(.8, 2.2, 1.2) }), D.body[3].w * .9, D.body[3].h * .3, -3.2, side);
-      navLight(sx * W.tp[0], W.tp[1] + .05, (W.tp[2] + W.tp[3]) / 2, sx < 0 ? new THREE.Color(5, .4, .3) : new THREE.Color(.3, 5, .8));
-      nozzle(sx * D.nozzle.x, D.nozzle.y || 0, D.nozzle.z, D.nozzle.r, D.nozzle.flat);
-      missileAt(sx * D.pylons[0][0], D.pylons[0][1], D.pylons[0][2]); missileAt(sx * D.pylons[1][0], D.pylons[1][1], D.pylons[1][2]);
-      box(.1, .25, 1.4, dark, D.pylons[1][0], D.pylons[1][1] + .28, D.pylons[1][2], side); box(.1, .14, 2, dark, D.pylons[0][0], D.pylons[0][1] + .18, D.pylons[0][2], side);
-    }
-    if (D.intake && D.intake.chin) { const I = D.intake;
-      mesh(loftGeo([{ z: I.z0, w: I.w, h: I.h, y: I.y, e: I.e }, { z: lerp(I.z0, I.z1, .6), w: I.w * .95, h: I.h, y: I.y + .1, e: I.e }, { z: I.z1, w: I.w * .6, h: I.h * .5, y: I.y + .5, e: I.e }], 20), body);
-      duct(0, I.y, I.z0 + .03, I.w * .92, I.h * .92, I.e); }
-    if (D.finC) { const F = D.finC; const fg = pivot(g, 0, F.y, 0);
-      const cutR = F.rt[2] - .8, cutT = F.tp[2] - .3;
-      mesh(finGeo([F.rt[0], F.rt[1], cutR], [F.tp[0], F.tp[1], cutT], .045), tailM, fg);
-      u.rud[1] = hingedFin(fg, [.1, cutR, F.rt[2]], [F.tp[0] * .7, lerp(cutR, cutT, .7), lerp(F.rt[2], F.tp[2], .7)], .03, tailM); u.rud[-1] = dummy();
-      for (const sx of [-1, 1]) decal(enemy ? DECAL.enemy : DECAL.num(o.num || '108'), .9, .9, sx * .08, F.tp[0] * .5, lerp(F.rt[1], cutT, .55), 0, sx * Math.PI / 2, 0, fg); }
-    if (!D.fins && !D.finC) { u.rud[1] = dummy(); u.rud[-1] = dummy(); }
-    if (!u.stab[1]) { u.stab[1] = dummy(); u.stab[-1] = dummy(); }
-    u.pylons = [u.pylons[0], u.pylons[2], u.pylons[1], u.pylons[3]];
-    const sb = pivot(g, 0, (D.body[5].h || .7) * .95 + (D.body[5].y || 0), .6); const brk = mesh(new THREE.BoxGeometry(1.1, .05, 1.8), body, sb); brk.position.z = .9; u.brake = sb;
+    for (const [x, y, z] of BPJ.pylons) { const m = makeMissileMesh(); m.position.set(sx * x, y, z); g.add(m); u.pylons.push(m); }
   }
+  for (const k of ['ail', 'flap', 'stab', 'rud']) for (const sx of [-1, 1]) if (!u[k][sx]) u[k][sx] = dummy();
+  u.pylons = [u.pylons[0], u.pylons[2], u.pylons[1], u.pylons[3]];
+  if (D.brake) { const sb = pivot(g, 0, D.brake[0] + .06, D.brake[1]); const b = box(.7, .04, 1.5, body, 0, 0, .75, sb); b.visible = false; u.brake = sb; u.brakeM = b; } else u.brake = dummy();
   // ---- armour kit: low-profile bolt-on panels following the body
-  const AW = shape === 'wing' ? 2.4 : (D.body[5].w || 1.2);
+  const AW = D.armW;
   if (o.armor >= 1) for (const sx of [-1, 1]) { const pl = box(.08, .55, 5.2, plate, sx * (AW * .98), -.05, -1.0); pl.rotation.z = sx * .25; }
-  if (o.armor >= 2) { for (const sx of [-1, 1]) { const pl = box(.08, .45, 3.4, plate, sx * (AW * .86), .25, 3.2); pl.rotation.z = sx * -.35; } box(AW * .9, .06, 2.4, plate, 0, -(D && D.body && D.body[5] ? D.body[5].h * .8 : .5), -2.2); }
+  if (o.armor >= 2) { for (const sx of [-1, 1]) { const pl = box(.08, .45, 3.4, plate, sx * (AW * .86), .25, 3.2); pl.rotation.z = sx * -.35; } box(AW * .9, .06, 2.4, plate, 0, D.belly - .02, -2.2); }
   // ---- special-weapon stores
-  const spm = new THREE.MeshStandardMaterial({ color: 0x55595e, metalness: .6, roughness: .45 }), belly = shape === 'wing' ? -.45 : -(D.body[5].h * .85 + .15);
-  const cyl = (r, l, m, x, y, z) => { const gg = new THREE.CylinderGeometry(r, r, l, 12); gg.rotateX(-Math.PI / 2); const c = new THREE.Mesh(gg, m); c.position.set(x, y, z); g.add(c); return c; };
+  const spm = new THREE.MeshStandardMaterial({ color: 0x55595e, metalness: .6, roughness: .45 }), belly = D.belly - .2 - (shape === 'delta' && /^(tls|eml|ecm|ovc|bst|emp|stl)/.test(o.sp || '') ? .52 : 0);
+  const cyl = (r, l, m, x, y, z) => { const gg = new THREE.CylinderGeometry(r, r, l, 22); gg.rotateX(-Math.PI / 2); const c = new THREE.Mesh(gg, m); c.position.set(x, y, z); g.add(c); return c; };
   const stM = new THREE.MeshStandardMaterial({ color: 0x4a4e52, metalness: .55, roughness: .5 }), stD = new THREE.MeshStandardMaterial({ color: 0x1a1c1e, metalness: .5, roughness: .6 }), glowB = new THREE.MeshBasicMaterial({ color: new THREE.Color(.5, 2.2, 5) });
   const hang = (geo, x, y, z, sc = 1) => { const m = new THREE.Mesh(geo, missileMat); m.position.set(x, y, z); m.scale.setScalar(sc); g.add(m); const py = box(.07, .22, 1.2, stD, x, y + .22 * sc + .1, z); return m; };
   const tor = (r, t, x, y, z, m) => { const q = new THREE.Mesh(new THREE.TorusGeometry(r, t, 6, 20), m); q.position.set(x, y, z); g.add(q); return q; };
-  if (o.sp === 'rkt') for (const sx of [-1, 1]) { // LAU-68 style 7-tube rocket pod: faired nose, tube cluster, rear cone
-    const px = sx * 1.3; cyl(.4, 2.3, stM, px, belly, -.4); const nc = new THREE.Mesh(new THREE.ConeGeometry(.4, .5, 14), stM); nc.rotation.x = -Math.PI / 2; nc.position.set(px, belly, -1.8); g.add(nc);
-    const tc = new THREE.Mesh(new THREE.ConeGeometry(.4, .5, 14), stM); tc.rotation.x = Math.PI / 2; tc.position.set(px, belly, .98); g.add(tc); box(.08, .3, 1.4, stD, px, belly + .38, -.4);
-    for (let i = 0; i < 7; i++) { const a = i ? (i - 1) / 6 * Math.PI * 2 : 0, rr = i ? .24 : 0; const t = new THREE.Mesh(new THREE.CircleGeometry(.085, 10), black); t.position.set(px + Math.cos(a) * rr, belly + Math.sin(a) * rr, -1.7); t.rotation.y = Math.PI; g.add(t); }
-    tor(.4, .015, px, belly, -1.2, stD); tor(.4, .015, px, belly, .5, stD); }
-  else if (o.sp === 'ugb') for (const sx of [-1, 1]) hang(WG.ugb, sx * 1.15, belly - .1, .5, 1.05);
-  else if (o.sp === 'bnk') for (const sx of [-1, 1]) hang(WG.bnk, sx * 1.0, belly - .1, .2, 1.05);
+  if (o.sp === 'rkt') for (const sx of [-1, 1]) for (const px of [sx * .75, sx * 1.5]) { // LAU-61 style 19-tube rocket pods, two per side
+    const R = .215, y = belly - .12; cyl(R, 1.75, stM, px, y, -.3); const ft = new THREE.Mesh(new THREE.CylinderGeometry(R, R * .55, .5, 18), stM); ft.rotation.x = -Math.PI / 2; ft.position.set(px, y, .82); g.add(ft);
+    const fc = new THREE.Mesh(new THREE.CircleGeometry(R * .98, 20), stD); fc.position.set(px, y, -1.18); fc.rotation.y = Math.PI; g.add(fc);
+    for (const [n, q] of [[1, 0], [6, .076], [12, .152]]) for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, t = new THREE.Mesh(TUBE_G, i % 3 ? black : JM.slots.seam); t.position.set(px + Math.cos(a) * q, y + Math.sin(a) * q, -1.19); t.rotation.y = Math.PI; g.add(t); }
+    for (const z of [-1.0, -.3, .4]) tor(R, .008, px, y, z, stD); box(.07, .26, 1.0, stD, px, y + .32, -.3); }
+  else if (o.sp === 'ugb') for (const sx of [-1, 1]) { hang(WG.ugb, sx * .8, belly - .16, -.9); hang(WG.ugb, sx * .8, belly - .16, 1.6); hang(WG.ugb, sx * 1.5, belly - .12, .35); }
+  else if (o.sp === 'bnk') for (const sx of [-1, 1]) hang(WG.bnk, sx * .8, belly - .22, .2);
   else if (o.sp === 'tls' || o.sp === 'tlsx') { // podded laser: targeting-pod style body, gimballed turret head, heat-sink fins
     const X = o.sp === 'tlsx', len = X ? 3.8 : 3.0, r = X ? .38 : .32;
     cyl(r, len, stM, 0, belly, -1.9); const hd = new THREE.Mesh(new THREE.SphereGeometry(r * 1.02, 16, 12), stD); hd.position.set(0, belly, -1.9 - len / 2 - r * .6); g.add(hd);
@@ -1229,7 +1522,7 @@ function makeJet(o) {
     cyl(.27, 3.4, new THREE.MeshStandardMaterial({ color: 0xb9bec2, metalness: .3, roughness: .5 }), 0, belly, -1.2);
     for (const zz of [-2.95, .55]) { const cap = new THREE.Mesh(new THREE.SphereGeometry(.27, 12, 8), stD); cap.position.set(0, belly, zz); cap.scale.set(1, 1, 1.5); g.add(cap); }
     box(.06, .3, 1.4, stD, 0, belly + .3, -1.2); for (let i = 0; i < 3; i++) box(.02, .22, .3, stM, 0, belly - .22, -2 + i * .8); tor(.275, .02, 0, belly, -1.2, stD); tor(.275, .02, 0, belly, -.2, stD); }
-  else if (o.sp === 'mlx8') { for (const sx of [-1, 1]) { hang(WG['4aam'], sx * .5, belly - .06, .1, .62); hang(WG['4aam'], sx * 1.0, belly + .06, .2, .62); hang(WG['4aam'], sx * 1.5, belly + .16, .3, .62); hang(WG['4aam'], sx * 1.95, belly + .24, .4, .62); } }
+  else if (o.sp === 'mlx8') { for (const sx of [-1, 1]) for (const px of [.62, 1.35]) { box(.14, .1, 1.5, stD, sx * px, belly - .02, .1); for (const [dx, dy] of [[-.14, -.12], [.14, -.12]]) { const m = new THREE.Mesh(WG.mlx, missileMat); m.position.set(sx * px + dx, belly + dy, .1); g.add(m); } } }
   else if (o.sp === 'ovc' || o.sp === 'bst' || o.sp === 'emp' || o.sp === 'stl') { // utility pods: coloured by role
     const col = { ovc: 0xc9a227, bst: 0xb9bec2, emp: 0x4a6a8a, stl: 0x2c3036 }[o.sp], pm = new THREE.MeshStandardMaterial({ color: col, metalness: .35, roughness: .5 });
     const len = o.sp === 'bst' ? 3.8 : 2.8; cyl(o.sp === 'bst' ? .34 : .3, len, pm, 0, belly, -1);
@@ -1238,17 +1531,17 @@ function makeJet(o) {
     if (o.sp === 'emp') for (let i = 0; i < 3; i++) tor(.31, .03, 0, belly, -1.5 + i * .6, stM);
     if (o.sp === 'ovc') box(.5, .08, 1.2, stM, 0, belly + .3, -1);
     if (o.sp === 'stl') box(.04, .26, 1.0, stM, 0, belly + .28, -1); }
-  else if (o.sp === '4aam') { for (const sx of [-1, 1]) { hang(WG['4aam'], sx * .62, belly - .08, .2, .75); hang(WG['4aam'], sx * 1.32, belly + .2, .4, .75); } }
-  else if (WG[o.sp]) for (const sx of [-1, 1]) hang(WG[o.sp], sx * .7, belly - .05, .4, 1);
-  const gp = D ? D.gun : [.95, .35, -6.3];
+  else if (o.sp === '4aam') { for (const sx of [-1, 1]) { hang(WG['4aam'], sx * .5, belly - .2, -.3); hang(WG['4aam'], sx * 1.45, belly - .14, .5); } }
+  else if (WG[o.sp]) for (const sx of [-1, 1]) { hang(WG[o.sp], sx * .55, belly - .08, .1); hang(WG[o.sp], sx * 1.3, belly - .04, .5); }
+  const gp = D.gun;
   const mf = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: new THREE.Color(5, 3.6, 1.6), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
   mf.position.set(gp[0], gp[1], gp[2] - 1); mf.scale.setScalar(2.2); mf.visible = false; g.add(mf); u.muzzle = mf; u.gunX = gp[0]; u.gunY = gp[1];
   if (o.gunN === 2) { const m2 = mf.clone(); m2.material = mf.material; m2.position.set(-gp[0], gp[1], gp[2] - 1); m2.visible = false; g.add(m2); u.muzzle2 = m2;
     for (const sx of [-1, 1]) { const brl = new THREE.Mesh(new THREE.CylinderGeometry(.07, .08, 1.3, 8), metal); brl.rotation.x = Math.PI / 2; brl.position.set(sx * gp[0], gp[1], gp[2] + .1); g.add(brl); } }
-  if (D && D.gunDecor) { const gg = new THREE.Group(); gg.position.set(gp[0], gp[1], gp[2] + .2); g.add(gg); const hs = new THREE.Mesh(new THREE.CylinderGeometry(.34, .34, .5, 14), dark); hs.rotation.x = Math.PI / 2; hs.position.z = .1; gg.add(hs);
-    for (let k = 0; k < 7; k++) { const a = k ? (k - 1) / 6 * Math.PI * 2 : 0, rr = k ? .21 : 0, br = new THREE.Mesh(new THREE.CylinderGeometry(.065, .07, 1.5, 8), metal); br.rotation.x = Math.PI / 2; br.position.set(Math.cos(a) * rr, Math.sin(a) * rr, -.55); gg.add(br); } }
-  u.tips = shape === 'wing' ? [new V3(-12.9, .15, 3.6), new V3(12.9, .15, 3.6)] : [new V3(-D.wing.tp[0], D.wing.tp[1], (D.wing.tp[2] + D.wing.tp[3]) / 2 + .3), new V3(D.wing.tp[0], D.wing.tp[1], (D.wing.tp[2] + D.wing.tp[3]) / 2 + .3)];
-  u.exh = shape === 'wing' ? [new V3(-2.4, .66, 5.6), new V3(2.4, .66, 5.6)] : [new V3(-D.nozzle.x, D.nozzle.y || 0, D.nozzle.z + 1.2), new V3(D.nozzle.x, D.nozzle.y || 0, D.nozzle.z + 1.2)];
+  if (D && D.gunDecor) { const gg = new THREE.Group(); gg.position.set(gp[0], gp[1], gp[2] + .2); g.add(gg); const hs = new THREE.Mesh(new THREE.CylinderGeometry(.17, .2, .5, 14), dark); hs.rotation.x = Math.PI / 2; hs.position.z = .1; gg.add(hs);
+    for (let k = 0; k < 7; k++) { const a = k ? (k - 1) / 6 * Math.PI * 2 : 0, rr = k ? .105 : 0, br = new THREE.Mesh(new THREE.CylinderGeometry(.036, .04, 1.1, 8), metal); br.rotation.x = Math.PI / 2; br.position.set(Math.cos(a) * rr, Math.sin(a) * rr, -.4); gg.add(br); } }
+  { const W = BPJ.wing, S = W[W.length - 1], tx = shape === 'wing' ? 14.3 : S[0], tz = shape === 'wing' ? 3.5 : S[3] - D.off, N = BPJ.nozzles[0], ez = N.z + N.len;
+    u.tips = [new V3(-tx, S[1], tz), new V3(tx, S[1], tz)]; u.exh = [new V3(-N.x, N.y, ez), new V3(N.x, N.y, ez)]; }
   addGear(g, u, D, shape, metal, body);
   g.userData = u;
   g.traverse(m => { if (m.isMesh && m.material && !m.material.transparent && (m.material.isMeshStandardMaterial)) { m.castShadow = true; m.receiveShadow = true; } });
@@ -1290,8 +1583,6 @@ function addAcc(g, id, u) {
   } else return;
   g.add(grp);
 }
-// nozzle petal texture: alternating "turkey feather" plates
-const PETALS = (() => { const c = document.createElement('canvas'); c.width = 256; c.height = 32; const g = c.getContext('2d'); for (let i = 0; i < 16; i++) { g.fillStyle = i % 2 ? '#8a8b8d' : '#5e5f61'; g.fillRect(i * 16, 0, 16, 32); g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(i * 16, 0, 1, 32); } g.fillStyle = 'rgba(40,30,20,.5)'; g.fillRect(0, 22, 256, 10); const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; return t; })();
 // high-G condensation sheet over the wing roots
 const VAPOR_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
 // afterburner / exhaust plume: shader cone. v runs 0 at the nozzle to 1 at the tail; shock diamonds pulse along it
@@ -1323,13 +1614,13 @@ function makeFlame(r, flat) {
 function animateJet(j, pitch, roll, yaw, brake, flapAmt, throttle, dt, t, g) {
   const u = j.userData, k = 1 - Math.exp(-dt * 14), s = u.st;
   s.p += (pitch - s.p) * k; s.r += (roll - s.r) * k; s.y += (yaw - s.y) * k; s.b += (brake - s.b) * (1 - Math.exp(-dt * 4)); s.f += (flapAmt - s.f) * (1 - Math.exp(-dt * 3));
-  const elev = u.fm < 1 ? -s.p * .35 : 0;
+  const elev = u.elevon ? -s.p * .35 : 0;
   u.ail[1].rotation.x = -s.r * .45 + elev; u.ail[-1].rotation.x = s.r * .45 + elev;
   u.flap[1].rotation.x = s.f * .5 - s.r * .14 + elev; u.flap[-1].rotation.x = s.f * .5 + s.r * .14 + elev;
   const sp = u.canard ? s.p * .4 : -s.p * .32;
   u.stab[1].rotation.x = sp - s.r * .16; u.stab[-1].rotation.x = sp + s.r * .16;
   u.rud[1].rotation.y = s.y * .35 + s.b * .15; u.rud[-1].rotation.y = -s.y * .35 + s.b * .15;
-  u.brake.rotation.x = -s.b * .8;
+  u.brake.rotation.x = -s.b * .8; if (u.brakeM) u.brakeM.visible = s.b > .03;
   const ab = smooth(.72, .95, throttle), len = (.6 + throttle * 1.2 + ab * 5.5) * u.fm;
   for (let i = 0; i < u.noz.length; i++) {
     u.noz[i].rotation.x = -s.p * .14;
@@ -1541,10 +1832,10 @@ function setupPost() {
     });
     post.final = new THREE.ShaderMaterial({
       uniforms: { tColor: { value: null }, tDepth: { value: null }, res: { value: new THREE.Vector2(1, 1) }, sunUv: { value: new THREE.Vector2() }, sunVis: { value: 0 }, aspect: { value: 1 },
-        vignette: { value: .32 }, chroma: { value: 0 }, flashCol: { value: fx.flashCol }, flashAmt: { value: 0 }, redAmt: { value: 0 }, time: { value: 0 } },
+        rays: { value: 0 }, vignette: { value: .32 }, chroma: { value: 0 }, flashCol: { value: fx.flashCol }, flashAmt: { value: 0 }, redAmt: { value: 0 }, time: { value: 0 } },
       vertexShader: FS_VERT, depthTest: false, depthWrite: false,
       fragmentShader: `uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 res; uniform vec2 sunUv; uniform float sunVis; uniform float aspect;
-        uniform float vignette; uniform float chroma; uniform vec3 flashCol; uniform float flashAmt; uniform float redAmt; uniform float time; varying vec2 vUv;
+        uniform float rays; uniform float vignette; uniform float chroma; uniform vec3 flashCol; uniform float flashAmt; uniform float redAmt; uniform float time; varying vec2 vUv;
         vec3 fxaa(vec2 uv){
           vec2 px = 1.0 / res; vec3 L = vec3(0.299, 0.587, 0.114);
           vec3 nw = texture2D(tColor, uv + vec2(-1.0,-1.0)*px).rgb, ne = texture2D(tColor, uv + vec2(1.0,-1.0)*px).rgb;
@@ -1557,11 +1848,14 @@ function setupPost() {
           vec3 A = 0.5*(texture2D(tColor, uv+dir*(1.0/3.0-0.5)).rgb + texture2D(tColor, uv+dir*(2.0/3.0-0.5)).rgb);
           vec3 B = A*0.5 + 0.25*(texture2D(tColor, uv-dir*0.5).rgb + texture2D(tColor, uv+dir*0.5).rgb);
           float lB = dot(min(B,1.0),L); return (lB < lMin || lB > lMax) ? A : B; }
-        vec3 tm(vec3 c){ vec3 k = vec3(0.78); vec3 o = max(c-k, 0.0); return min(c,k) + (1.0-k)*(1.0-exp(-o/(1.0-k))); }
         float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+        vec3 tm(vec3 c){ vec3 k = vec3(0.78); vec3 o = max(c-k, 0.0); return min(c,k) + (1.0-k)*(1.0-exp(-o/(1.0-k))); }
         void main(){
           vec2 uv = vUv; vec2 cc = uv - 0.5;
           vec3 col = fxaa(uv);
+          if (rays > 0.0) { vec2 px = 1.3 / res; vec3 bl = (texture2D(tColor, uv + vec2(px.x, 0.0)).rgb + texture2D(tColor, uv - vec2(px.x, 0.0)).rgb + texture2D(tColor, uv + vec2(0.0, px.y)).rgb + texture2D(tColor, uv - vec2(0.0, px.y)).rgb) * 0.25; col = max(col + clamp(col - bl, -0.12, 0.12) * 0.45, 0.0);
+            if (sunVis > 0.001) { vec2 st = (sunUv - uv) / 18.0; float acc = 0.0, w = 1.0, j = hash(uv * res) ; for (int i = 0; i < 18; i++) { vec2 q = uv + st * (float(i) + j); if (q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0) acc += smoothstep(0.85, 1.7, dot(texture2D(tColor, q).rgb, vec3(0.3, 0.5, 0.2))) * w; w *= 0.95; } // shafts of light through cloud and past ridges
+              col += vec3(1.0, 0.84, 0.62) * acc / 12.0 * 0.3 * sunVis * exp(-length((uv - sunUv) * vec2(aspect, 1.0)) * 1.7); } }
           if (chroma > 0.0005) { vec2 o = cc * chroma; col.r = texture2D(tColor, uv + o).r; col.b = texture2D(tColor, uv - o).b; }
           // lens flare from the sun (occlusion tested against depth)
           if (sunVis > 0.001) {
@@ -1618,7 +1912,7 @@ function renderFrame(dt) {
   toScreen(_v1.copy(camera.position).addScaledVector(sunDir, 20000), sunSP);
   const su = sunSP.x / W, sv = 1 - sunSP.y / H;
   F.sunUv.value.set(su, sv); F.sunVis.value = sunSP.behind ? 0 : smooth(-.15, .08, Math.min(su, 1 - su, sv, 1 - sv));
-  F.vignette.value = fx.vignette; F.chroma.value = fx.chroma; F.flashAmt.value = fx.flash; F.redAmt.value = fx.red; F.time.value = (performance.now() % 10000) / 1000;
+  F.rays.value = quality === 'low' ? 0 : 1; F.vignette.value = fx.vignette; F.chroma.value = fx.chroma; F.flashAmt.value = fx.flash; F.redAmt.value = fx.red; F.time.value = (performance.now() % 10000) / 1000;
   quad.material = post.final; renderer.setRenderTarget(null); renderer.render(quadScene, quadCam);
   prevVP.copy(curVP);
 }
@@ -2406,7 +2700,7 @@ const _qT = new Q4();
 function launchMissile(pylonMesh, startPos, dir, speed, target, owner, upVec, dropT, launchVel, eject = 0) {
   const mesh = makeMissileMesh();
   const exh = new THREE.Sprite(owner === 'enemy' ? exhMatEnemy : exhMat);
-  exh.position.z = 2.0; exh.scale.setScalar(3.4); exh.visible = false; mesh.add(exh);
+  mesh.scale.setScalar(FLIGHT_K); exh.position.z = 2.0; exh.scale.setScalar(2.4); exh.visible = false; mesh.add(exh);
   const pos = startPos.clone();
   if (pylonMesh) { pylonMesh.getWorldPosition(pos); pylonMesh.visible = false; }
   mesh.position.copy(pos); scene.add(mesh);
@@ -4164,7 +4458,7 @@ function applyRemote(o, pr, updatedAt) {
   const seen = new Set();
   if (Array.isArray(pr.m)) for (const e of pr.m.slice(0, 16)) { if (!Array.isArray(e)) continue; const id = numv(e[0]); seen.add(id);
     let rm = o.missiles.get(id);
-    if (!rm) { rm = { mesh: makeMissileMesh(), pos: new V3(), net: new V3(), dir: new V3(0, 0, -1), tgt: null, upd: -1, at: 0 }; const ex = new THREE.Sprite(e[7] === NET.me ? exhMatEnemy : exhMat); ex.position.z = 2; ex.scale.setScalar(3.4); rm.mesh.add(ex); scene.add(rm.mesh); o.missiles.set(id, rm); rm.pos.set(numv(e[1]), numv(e[2]), numv(e[3])); }
+    if (!rm) { rm = { mesh: makeMissileMesh(), pos: new V3(), net: new V3(), dir: new V3(0, 0, -1), tgt: null, upd: -1, at: 0 }; const ex = new THREE.Sprite(e[7] === NET.me ? exhMatEnemy : exhMat); rm.mesh.scale.setScalar(FLIGHT_K); ex.position.z = 2; ex.scale.setScalar(2.4); rm.mesh.add(ex); scene.add(rm.mesh); o.missiles.set(id, rm); rm.pos.set(numv(e[1]), numv(e[2]), numv(e[3])); }
     rm.net.set(numv(e[1]), numv(e[2]), numv(e[3])); rm.dir.set(numv(e[4]), numv(e[5]), numv(e[6])); if (rm.dir.lengthSq() < .01) rm.dir.set(0, 0, -1); rm.dir.normalize();
     rm.tgt = typeof e[7] === 'string' ? e[7] : null; if (updatedAt !== rm.upd) { rm.upd = updatedAt; rm.at = performance.now(); } }
   for (const [id, rm] of o.missiles) if (!seen.has(id)) { if (rm.pos.distanceTo(player.pos) < 90 || [...remotes.values()].some(x => x.alive && x.pos.distanceTo(rm.pos) < 90)) explode(rm.pos, .6, false); else puff(rm.pos, 6, 5, .6); scene.remove(rm.mesh); o.missiles.delete(id); }
@@ -4646,7 +4940,7 @@ function riftUI(show) {
 }
 
 /* ---- changing loadout without leaving the room ---- */
-function tintPlayer() { const pc = PBODY[NET.color % MAXP]; player.mesh.traverse(o => { if (o.isMesh && o.material && o.material.color && o.material.color.getHex() === 0x2d4a6a) o.material.color.setHex(pc[1]); }); }
+function tintPlayer() { const pc = PBODY[NET.color % MAXP]; const tc = player.mesh.userData.tailC; if (tc && tc.getHex() === 0x2d4a6a) tc.setHex(pc[1]); }
 function openRoomHangar() { if (state !== 'mlobby' || NET.hidden || (NET.view && NET.view.hid)) return; NET.rdy = 0; NET.inHangar = true; $('#mroom').hidden = true; openHangar(); }
 function leaveRoomHangar() {
   NET.inHangar = false; $('#hangar').hidden = true; state = 'mlobby';
@@ -4772,32 +5066,28 @@ const ETYPE = {
   L: { label: 'LT', hp: 520, turn: 1.45, spd: 1.15, cd: [3, 4.5], score: 5000, ace: true, salvo: 2, flares: true, lt: true, radius: 18 },
   X: { label: 'SERAPH', hp: 2600, turn: 1.3, spd: 1.12, cd: [5, 6.5], score: 15000, ace: true, salvo: 4, flares: true, isBoss: true, radius: 34 }
 };
-function makeBomberMesh() { // 4-engine strategic bomber (Tu-95/B-52 inspired): lofted fuselage, swept wings, podded turbofans, glass nose, tail gun
-  const g = new THREE.Group(), skin = SKIN.camo;
-  const mk = (c, r = .8, m = .3) => new THREE.MeshStandardMaterial({ color: c, map: skin.map, roughness: r, metalness: m, side: THREE.DoubleSide });
-  const body = mk(0x6b705f), under = mk(0x9aa0a6), dark = mk(0x2c2f2a, .7, .5), tail = mk(0x4c5140);
-  const glass = new THREE.MeshStandardMaterial({ color: 0x18242c, metalness: .9, roughness: .1, emissive: 0x04080b });
-  const fus = new THREE.Mesh(loftGeo([{ z: -24, w: .2, h: .2, y: -.4 }, { z: -21, w: 1.7, h: 1.7, y: -.2 }, { z: -15, w: 2.9, h: 3.1 }, { z: -5, w: 3.4, h: 3.5 }, { z: 8, w: 3.3, h: 3.4 }, { z: 18, w: 2.2, h: 2.4, y: .4 }, { z: 26, w: .5, h: .6, y: .9 }], 28), body); g.add(fus);
-  const ng = new THREE.Mesh(new THREE.SphereGeometry(1.9, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2), glass); ng.rotation.x = -Math.PI / 2; ng.scale.set(1, 1, 1.3); ng.position.set(0, .2, -19.4); g.add(ng);
-  const cp = new THREE.Mesh(new THREE.SphereGeometry(1.7, 12, 8), glass); cp.scale.set(.9, .55, 2.2); cp.position.set(0, 2.9, -13); g.add(cp);
-  const wing = flatPart([[0, -9], [34, 6], [35, 10], [0, 8], [-35, 10], [-34, 6]], .9, body); wing.position.set(0, -.4, 0); g.add(wing);
-  const wingU = flatPart([[0, -8], [32, 6.5], [32, 7.2], [0, 6], [-32, 7.2], [-32, 6.5]], .25, under); wingU.position.set(0, -1.1, 0); g.add(wingU);
-  const sta = flatPart([[0, 20], [12, 25], [12, 27.5], [0, 26.5], [-12, 27.5], [-12, 25]], .5, body); sta.position.set(0, 1.4, 0); g.add(sta);
-  const fin = flatPart([[0, 0], [0, 7], [-4, 7], [-8, 0]], .5, tail); fin.rotation.z = Math.PI / 2; fin.rotation.y = 0; fin.position.set(0, 2.5, 18); g.add(fin);
-  const fin2 = new THREE.Mesh(new THREE.BoxGeometry(.5, 9, 6.5), tail); fin2.position.set(0, 7, 21.5); fin2.rotation.x = .35; g.add(fin2);
-  const nac = loftGeo([{ z: -3.4, w: .85, h: .85 }, { z: -2.8, w: 1.15, h: 1.15 }, { z: 1.5, w: 1.25, h: 1.25 }, { z: 4.5, w: .95, h: .95 }, { z: 5.2, w: .7, h: .7 }], 18);
-  const pylons = [];
-  for (const [x, z, y] of [[-8, -3, -1.9], [8, -3, -1.9], [-17, 1.6, -1.7], [17, 1.6, -1.7]]) {
-    const n = new THREE.Mesh(nac, dark); n.position.set(x, y, z); g.add(n);
-    const lip = new THREE.Mesh(new THREE.TorusGeometry(1.1, .12, 6, 16), under); lip.position.set(x, y, z - 3.2); g.add(lip);
-    const fan = new THREE.Mesh(new THREE.CircleGeometry(.95, 14), new THREE.MeshBasicMaterial({ color: 0x050607 })); fan.position.set(x, y, z - 3.15); fan.rotation.y = Math.PI; g.add(fan);
-    const fl = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: new THREE.Color(1.6, .8, .35), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); fl.position.set(x, y, z + 6); fl.scale.setScalar(4); g.add(fl);
-    const pg = new THREE.Group(); pg.position.set(x * 1.12, y - .9, z - 1); g.add(pg); pylons.push(pg); }
-  const tg = new THREE.Mesh(new THREE.SphereGeometry(.8, 8, 6), dark); tg.position.set(0, 1.3, 27); g.add(tg);
-  const dor = new THREE.Mesh(new THREE.SphereGeometry(.9, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2), dark); dor.position.set(0, 3.5, 2); g.add(dor);
-  const an = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, 3, 5), dark); an.position.set(0, 3.9, -6); g.add(an);
-  for (const sx of [-1, 1]) { const t = new THREE.Mesh(new THREE.SphereGeometry(.18, 6, 4), new THREE.MeshBasicMaterial({ color: sx < 0 ? 0xff2200 : 0x22ff44 })); t.position.set(sx * 35, -.1, 8); g.add(t); }
-  g.scale.setScalar(1.15); g.userData.pylons = pylons; return g;
+const BOMBER = { off: 24, bp: null };
+function bomberParts() { // B-52H Stratofortress at real size: 48.5 m long, 56.4 m span, eight TF33 engines in four twin pods
+  if (BOMBER.bp) return BOMBER.bp; const K = airKit(24), W = [[.5, 1.4, 12.2, 25.9, .1], [9, 1.1, 18.4, 28.2, .09], [19, .75, 26.1, 32.4, .08], [27.4, .35, 32.4, 35.6, .075], [28.2, .32, 33.4, 35.6, .05]];
+  K.hull([[0, .03, .03, .03, -.7], [.5, .55, .5, .5, -.66], [1.6, 1.05, .95, 1.0, -.5], [3.2, 1.35, 1.55, 1.45, -.2], [5, 1.45, 2.0, 1.75, 0, 2, 2.4], [8, 1.5, 2.05, 1.95, 0, 2.2, 3], [16, 1.5, 2.05, 1.95, 0, 2.2, 3.2], [30, 1.5, 2.05, 1.9, 0, 2.2, 3], [36, 1.35, 1.9, 1.6, .15, 2.1, 2.6], [42, .95, 1.35, 1.1, .5], [46.5, .55, .75, .7, .85], [48.3, .3, .35, .4, 1.0]], { n: 44, cap: true });
+  K.panel(W, { nc: 14 }); K.panel([[.5, 1.6, 40.2, 45.6, .1], [7.6, 1.6, 44.9, 47.4, .08], [7.95, 1.6, 45.5, 47.4, .05]]);
+  K.fin({ y: 1.7, mir: false, st: [[0, 0, 37.2, 45.8, .09], [6.6, 0, 43.0, 47.0, .08], [7.0, 0, 43.8, 47.0, .05]], rud: [.6, 6.2, .78] });
+  K.hull([[2.7, .2, .1, .1, 1.0], [3.4, .95, .52, .1, .98, 2.4], [4.6, 1.2, .98, .1, .98, 2.6], [5.6, 1.1, .9, .1, 1.1, 2.6]], { m: 'glassD', n: 28 });
+  for (const s of [3.7, 4.35]) K.hull([[s, .99 + (s - 3.4) * .2, .6 + (s - 3.4) * .36, .1, .99, 2.4], [s + .09, 1.0 + (s - 3.4) * .2, .64 + (s - 3.4) * .36, .1, .99, 2.4]], { n: 28, sub: 1 });
+  K.ball('body', .55, .62, -1.55, 2.6, true, 1.3); K.ball('glassD', .22, .62, -1.7, 1.95, true); // EVS chin turrets
+  for (const [x, wy] of [[10.6, .95], [18.4, .68]]) { const sL = stAt(W, x)[2]; for (const d of [-.72, .72]) { K.intake([[sL - 5.2, .62, .62, .62, wy - 1.55, 2, 2, x + d], [sL - 4.8, .69, .69, .69, wy - 1.55, 2, 2, x + d], [sL - 3.4, .7, .7, .7, wy - 1.55, 2, 2, x + d], [sL - 1.9, .58, .58, .58, wy - 1.5, 2, 2, x + d], [sL - .8, .4, .4, .4, wy - 1.45, 2, 2, x + d]], { n: 26, deep: .6, lip: .06, cap: 'deep' }); K.cyl('metal', .36, .24, 1.5, x + d, wy - 1.45, sL - .5, true); }
+    K.plate([[sL - 4.2, wy - .95], [sL + .4, wy + .1], [sL + 3.6, wy - .05], [sL - 1.6, wy - 1.35]], .22, x); K.box('body', 1.2, .3, 2.6, x, wy - 1.5, sL - 3.2, true); }
+  K.hull([[30.3, .02, .02, .02, .3, 2, 2, 24.6], [31.2, .42, .42, .42, .25, 2, 2, 24.6], [35, .46, .46, .46, .22, 2, 2, 24.6], [37.6, .02, .02, .02, .3, 2, 2, 24.6]], { mir: true, n: 18 });
+  K.door(.1, 1.2, 14.5, 23, -1.965, true); K.ball('dark', .5, 0, 2.05, 20, false, 1.4); K.ball('dark', .42, 0, 1.0, 48.4); K.plate([[11, 2.0], [12.2, 2.0], [12.3, 2.7], [11.9, 2.7]], .06, 0, { m: 'dark', mir: false }); K.nav(28.2, .34, 34); K.white(0, 8.75, 46.8);
+  return (BOMBER.bp = K.done()); }
+function makeBomberMesh() {
+  const B = bomberParts(), g = new THREE.Group(), skin = SKIN.camo, body = new THREE.MeshStandardMaterial({ color: 0x5c6152, map: skin.map, normalMap: skin.nrm, roughnessMap: skin.rough, roughness: 1.1, metalness: .15, envMapIntensity: .6, side: THREE.DoubleSide });
+  body.onBeforeCompile = paintShader({ camoC: { value: new THREE.Color(0x3d4436) }, tailC: { value: new THREE.Color(0x4c5140) }, pk: { value: new THREE.Vector4(.85, .06, 90, 5.1) }, radZ: { value: -99 } });
+  const SLOT = Object.assign({ body, metal: PETAL_M }, JM.slots); for (const k in B.geo) g.add(new THREE.Mesh(B.geo[k], SLOT[k]));
+  for (const h of B.hinges) { const p = pivot(pivot(g, h.fin[0], h.fin[1], 0), h.pos.x, h.pos.y, h.pos.z); p.quaternion.copy(h.q); p.add(new THREE.Mesh(h.geo, body)); }
+  const pylons = []; for (const [x, z, y] of [[-10.6, -4, -.8], [10.6, -4, -.8], [-18.4, 2, -1], [18.4, 2, -1]]) { const fl = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: new THREE.Color(1.3, .65, .28), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })); fl.position.set(x, y + .2, z + 1); fl.scale.setScalar(2.6); g.add(fl);
+    const pg = new THREE.Group(); pg.position.set(x * .8, y - 1.4, z); g.add(pg); pylons.push(pg); }
+  g.scale.setScalar(1.2); g.userData.pylons = pylons; return g;
 }
 function enemyMesh(code) {
   let m;
@@ -6086,7 +6376,9 @@ function startCampaign(i) {
   player.quat.identity(); player.velDir.set(0, 0, -1); player.mesh.visible = true; player.mesh.userData.pylons.forEach(p => p.visible = true);
   curTarget = null; lockT = 0; locked = false; camView = 0; camOffset.set(0, 7, 32); post.first = true;
   empFx(false); M.start();
-  placeSupplySite(player.pos); SUPPLY.on = !!M.supply; // the site is always there for the takeoff; only some missions let you rearm on it
+  placeSupplySite(player.pos);
+  for (const g of grounds) if (/^(SAM|AA|RADAR|TANK|HANGAR|SLIGHT|FACT)$/.test(g.type)) { const d = meshAt(g.pos.x, g.pos.z) - (g.pos.y - 6); if (Math.abs(d) > 2) { g.pos.y += d; g.mesh.position.y += d; } } // pads may have reshaped the ground: sit every site on it
+  SUPPLY.on = !!M.supply; // the site is always there for the takeoff; only some missions let you rearm on it
   player.velDir.set(0, 0, -1).applyQuaternion(player.quat);
   $('#title').hidden = true; $('#camp').hidden = true; $('#result').hidden = true; $('#pause').hidden = true; $('#touch').hidden = !isTouch; $('#tut').hidden = true;
   initAudio(); setGuide(opts.guide); showMsg(`${M.extra ? 'EXTRA' : 'MISSION'} ${mtag(M)}  ${M.en.toUpperCase()}`, HUDC, 4, true);
@@ -6132,10 +6424,11 @@ function briefDom() {
   el.addEventListener('click', endBrief); document.body.append(el); return el;
 }
 // a 1.8 km strip of flat land for the takeoff; falls back to a carrier deck at sea
+const nearFoe = (x, z) => grounds.some(g => Math.hypot(g.pos.x - x, g.pos.z - z) < 1900); // levelling a strip must never bury an enemy site
 function findRunway(near) {
   let best = null, bestDev = 1e9;
   for (let k = 0; k < 900; k++) {
-    const x = near.x + rand(-9000, 9000), z = near.z + rand(-9000, 9000), h = groundAt(x, z); if (h < 6 || h > 600 || Math.hypot(x, z) > 14000) continue;
+    const x = near.x + rand(-9000, 9000), z = near.z + rand(-9000, 9000), h = groundAt(x, z); if (h < 6 || h > (MAP.shape === 'canyon' ? 950 : 600) || Math.hypot(x, z) > 14000 || nearFoe(x, z)) continue;
     const a = rand(0, Math.PI * 2), dx = Math.sin(a), dz = -Math.cos(a); let ok = true;
     let dev = 0;
     for (let i = -6; i <= 6; i++) for (const sd of [-25, 25]) { const g = groundAt(x + dx * i * 150 - dz * sd, z + dz * i * 150 + dx * sd); dev = Math.max(dev, g < 3 ? 999 : Math.abs(g - h)); if (dev > 14) ok = false; }
@@ -6222,7 +6515,7 @@ function makeAirbase() {
 }
 // level the terrain under a site (local rect around x,z rotated by ang), easing back over `margin`
 function flattenPad(x, z, ang, h, x0, x1, z0, z1, margin = 160) {
-  if (!terrain) return; const pos = terrain.geometry.attributes.position, ex = new V3(1, 0, 0).applyAxisAngle(UP, ang), ez = new V3(0, 0, 1).applyAxisAngle(UP, ang);
+  if (!terrain) return; if (!PADS.some(p => p.x === x && p.z === z)) PADS.push({ x, z, ang, x0, x1, z0, z1 }); const pos = terrain.geometry.attributes.position, ex = new V3(1, 0, 0).applyAxisAngle(UP, ang), ez = new V3(0, 0, 1).applyAxisAngle(UP, ang);
   for (let i = 0; i < pos.count; i++) { const dx = pos.getX(i) - x, dz = pos.getZ(i) - z; if (Math.abs(dx) > 3000 || Math.abs(dz) > 3000) continue;
     const lx = dx * ex.x + dz * ex.z, lz = dx * ez.x + dz * ez.z, out = Math.hypot(Math.max(x0 - lx, 0, lx - x1), Math.max(z0 - lz, 0, lz - z1));
     if (out > margin) continue; const w = 1 - smooth(0, margin, out), y = lerp(pos.getY(i), h - .4, w); pos.setY(i, y); HG[i] = y; }
@@ -6298,7 +6591,7 @@ function placeCarrier(x, z, ang) {
 /* ---- resupply: a low pass over a friendly base or carrier rearms and patches the jet ---- */
 const SUPPLY = { site: null, spots: {}, prog: 0, cd: 0, lowT: 0, on: false };
 function placeSupplySite(near) {
-  const R = SUPPLY.spots[mapId] || (SUPPLY.spots[mapId] = findRunway(near)); // same spot every sortie on a map, so the levelled pad is reused
+  const keep = SUPPLY.spots[mapId], R = keep && !nearFoe(keep.x, keep.z) ? keep : (SUPPLY.spots[mapId] = findRunway(near)); // same spot every sortie on a map, so the levelled pad is reused
   const ang = Math.atan2(-R.dir.x, -R.dir.z);
   const site = Object.assign({}, R, { ang, mesh: R.land ? placeAirbase(R.x, R.z, R.h, ang) : placeCarrier(R.x, R.z, ang), top: R.land ? R.h : 21 });
   SUPPLY.site = site; SUPPLY.prog = 0; SUPPLY.cd = 0; return site;
@@ -6509,10 +6802,15 @@ function update(dt) {
 }
 const _tmpSize = new THREE.Vector2();
 const fpsM = { n: 0, t: 0 };
+// if the machine cannot hold ~45 fps in combat, render at a slightly lower resolution instead of stuttering
+const RES = { k: 1, n: 0, t: 0, was: 0, off: false };
+function autoRes(ms) { if (state !== 'play' || document.hidden || ms > 250) { RES.n = RES.t = 0; return; } RES.n++; RES.t += ms; if (RES.t < 3000) return; const avg = RES.t / RES.n; RES.n = RES.t = 0; const set = k => { RES.k = k; renderer.setPixelRatio(pixelRatioFor(quality)); resize(); post.first = true; };
+  if (RES.off) return; if (RES.was && avg > RES.was * .94) { RES.off = true; set(1); return; } // no faster: the limit is the display or power saving, so give the pixels back
+  RES.was = 0; if (avg > 22 && RES.k > .62) { RES.was = avg; set(Math.max(.6, RES.k * .87)); } }
 function frame(t) {
   requestAnimationFrame(frame);
   fpsM.n++; fpsM.t += (t - last) / 1000; if (fpsM.t >= .5) { const el = $('#fpsMeter'); if (!el.hidden) el.textContent = Math.round(fpsM.n / fpsM.t) + ' FPS · ' + (quality === 'low' ? 'FPS重視' : 'グラフィック重視'); fpsM.n = 0; fpsM.t = 0; }
-  const rdt = Math.min((t - last) / 1000, 1 / 20); last = t;
+  autoRes(t - last); const rdt = Math.min((t - last) / 1000, 1 / 20); last = t;
   if (mode === 'multi') { timeScale = 1; slowmoT = 0; }
   if (slowmoT > 0) { slowmoT -= rdt; if (slowmoT <= 0) timeScale = 1; }
   else timeScale += (1 - timeScale) * Math.min(1, rdt * 6);
@@ -6532,7 +6830,7 @@ function frame(t) {
   const sc = renderer.getDrawingBufferSize(_tmpSize).y / (2 * Math.tan(camera.fov * Math.PI / 360));
   smoke.mat.uniforms.scale.value = fire.mat.uniforms.scale.value = sc;
   followSun(player.mesh && player.alive ? player.pos : camera.position);
-  stormStep(rdt);
+  stormStep(rdt); updateScenery(t);
   renderFrame(rdt);
   if (state !== 'title') updateAudio();
   drawHUD();
@@ -6704,9 +7002,9 @@ function jetDetail(low) { scene.traverse(o => { const m = o.material; if (!o.isM
   if (!m.userData.hi) m.userData.hi = { n: m.normalMap, r: m.roughnessMap, c: m.clearcoat };
   const h = m.userData.hi, n = low ? null : h.n, r = low ? null : h.r; if (m.normalMap !== n || m.roughnessMap !== r) { m.normalMap = n; m.roughnessMap = r; m.needsUpdate = true; }
   m.clearcoat = low ? 0 : h.c; if (low) m.roughness = Math.max(m.roughness, .6); }); }
-const pixelRatioFor = q => Math.min(devicePixelRatio || 1, 1.5);
+const pixelRatioFor = q => Math.min(devicePixelRatio || 1, 1.5) * RES.k;
 function applyQuality(q) {
-  quality = q; LOWQ.value = q === 'low' ? 1 : 0; CLOUDS.forEach((c, i) => { c.visible = q !== 'low' || i % 3 === 0; }); jetDetail(q === 'low'); sun.castShadow = q !== 'low'; renderer.setPixelRatio(pixelRatioFor(q)); resize(); post.first = true;
+  if (q !== quality) { RES.k = 1; RES.was = 0; RES.off = false; } quality = q; LOWQ.value = q === 'low' ? 1 : 0; if (CLOUD) { CLOUD.geometry.instanceCount = q === 'low' ? Math.floor(CLOUD.userData.list.length * .5) : Infinity; } jetDetail(q === 'low'); sun.castShadow = q !== 'low'; renderer.setPixelRatio(pixelRatioFor(q)); resize(); post.first = true;
   const qb = $('#qualityBtn'); if (qb) qb.textContent = '描画モード：' + (q === 'low' ? 'FPS重視' : 'グラフィック重視');
   if ($('#optQuality').value !== q) $('#optQuality').value = q;
   try { localStorage.setItem('skylance-opts', JSON.stringify({ invert: $('#optInvert').checked, quality: q, fps: $('#optFps').checked, blur: $('#optBlur').checked, beginner: $('#optBeginner').checked, hard: !!($('#optHard') && $('#optHard').checked), lock: $('#optLock').value, guide: $('#optGuide').checked, callsign: $('#callsign').value })); } catch (e) {}
@@ -6753,7 +7051,7 @@ player.pos.set(0, 3000, 14500);
 resize();
 updateLoadoutSummary(); menuFocus(); setTimeout(showAchMail, 1500);
 // test hook, local dev server only
-if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__sky = { RIFT, spawnRift_: () => spawnRift(), riftSecondForm_: b => riftSecondForm(b), onPhase, STORM, RAID, PFN, fireSpecial_: () => fireSpecial(), spawnBoss_: spawnBoss, opts, readOpts, launchMissile, damagePlayer, fireSpecial, rebuildPlayerMesh, makeJet, WG, setCam: v => { camView = v; }, showAchMail, sfxRadio, startBrief, enemyMesh, makeLandshipMesh, makeFactoryMesh, makeAirbase, get smoke() { return smoke; }, showMpResult, mpSnapshot, fireRail, bombBlast, ACH, achAdd, achUnlock, LO, PARTS, refreshLoadout, renderAch, renderHangar, renderCampaign, CMISSIONS, campGround, startMission, get ST() { return ST; }, get supply() { return SUPPLY; }, get brf() { return BRF; }, missiles, startBrief, briefStep: (n, dt = 1 / 30) => { for (let i = 0; i < n && state === "brief"; i++) { briefUpdate(dt); smoke.update(dt); fire.update(dt); } return BRF.t; }, setMap, CAMP, startCampaign, grounds, get result() { return missionResult; }, get mt() { return missionTime; }, NET, sun, hemi, post, water, terrain, renderer, scene, camera, sim: (n, dt = 1 / 60, fn) => { for (let i = 0; i < n; i++) { if (fn) fn(); update(dt); smoke.update(dt); fire.update(dt); water.material.uniforms.time.value += dt; updateWake(dt); updateCamera(dt, null); } }, enemies, puppets, player, nextWave: () => { for (const e of enemies) if (e.alive && !e.pod) destroy(e, true); }, boss: c => spawnBoss(c), look: o => { scene.remove(player.mesh); player.mesh = makeJet(o); scene.add(player.mesh); }, get cur() { return curTarget; }, get locked() { return locked; }, damage: (e, d, src) => damage(e, d, true, null, src), tick: sec => { for (let t = 0; t < sec; t += .05) { if (state === 'play') update(.05); else if (state === 'mlobby') netUpdate(.05); } return [NET.view && NET.view.ph, NET.view && NET.view.wave, enemies.filter(e => e.alive).length]; } };
+if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__sky = { RES, meshAt, FOREST, sky, updateScenery, renderFrame, SCN, TOWNS, get CLOUD() { return CLOUD; }, groundAt, RIFT, spawnRift_: () => spawnRift(), riftSecondForm_: b => riftSecondForm(b), onPhase, STORM, RAID, PFN, fireSpecial_: () => fireSpecial(), spawnBoss_: spawnBoss, opts, readOpts, launchMissile, damagePlayer, fireSpecial, rebuildPlayerMesh, makeJet, WG, setCam: v => { camView = v; }, showAchMail, sfxRadio, startBrief, enemyMesh, makeLandshipMesh, makeFactoryMesh, makeAirbase, get smoke() { return smoke; }, showMpResult, mpSnapshot, fireRail, bombBlast, ACH, achAdd, achUnlock, LO, PARTS, refreshLoadout, renderAch, renderHangar, renderCampaign, CMISSIONS, campGround, startMission, get ST() { return ST; }, get supply() { return SUPPLY; }, get brf() { return BRF; }, missiles, startBrief, briefStep: (n, dt = 1 / 30) => { for (let i = 0; i < n && state === "brief"; i++) { briefUpdate(dt); smoke.update(dt); fire.update(dt); } return BRF.t; }, setMap, CAMP, startCampaign, grounds, get result() { return missionResult; }, get mt() { return missionTime; }, NET, sun, hemi, post, water, terrain, renderer, scene, camera, sim: (n, dt = 1 / 60, fn) => { for (let i = 0; i < n; i++) { if (fn) fn(); update(dt); smoke.update(dt); fire.update(dt); water.material.uniforms.time.value += dt; updateWake(dt); updateCamera(dt, null); } }, enemies, puppets, player, nextWave: () => { for (const e of enemies) if (e.alive && !e.pod) destroy(e, true); }, boss: c => spawnBoss(c), look: o => { scene.remove(player.mesh); player.mesh = makeJet(o); scene.add(player.mesh); }, get cur() { return curTarget; }, get locked() { return locked; }, damage: (e, d, src) => damage(e, d, true, null, src), tick: sec => { for (let t = 0; t < sec; t += .05) { if (state === 'play') update(.05); else if (state === 'mlobby') netUpdate(.05); } return [NET.view && NET.view.ph, NET.view && NET.view.wave, enemies.filter(e => e.alive).length]; } };
 requestAnimationFrame(frame);
 })();
 </script>
